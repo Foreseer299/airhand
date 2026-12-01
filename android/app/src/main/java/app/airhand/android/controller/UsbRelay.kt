@@ -10,36 +10,49 @@ import java.util.concurrent.TimeUnit
 
 /** USB 共享是点对点链路。只读 USB 接口的 IPv4 邻居，连接前还要用已知指纹验证中转服务器。 */
 internal class UsbRelay {
+    data class Link(val name: String, val index: Int, val addresses: List<String>)
+    data class Peer(val link: Link, val address: String)
+
     private var needsRoot = false
 
-    fun address(port: Int): String? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-        val usb = try {
-            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().firstOrNull { network ->
-                network.name.matches(USB_INTERFACE) && network.isUp &&
-                    network.inetAddresses.toList().any { it is Inet4Address }
+    fun links(): List<Link> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        return try {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().mapNotNull { network ->
+                if (!network.name.matches(USB_INTERFACE) || !network.isUp) return@mapNotNull null
+                val addresses = network.inetAddresses.toList().filterIsInstance<Inet4Address>()
+                    .map { it.hostAddress }.sorted()
+                Link(network.name, network.index, addresses).takeIf { addresses.isNotEmpty() }
             }
         } catch (e: SocketException) {
             Log.d(TAG, "Cannot read USB network interfaces", e)
-            null
-        } ?: return null
-
-        val command = listOf("/system/bin/ip", "-4", "neigh", "show", "dev", usb.name)
-        val neighbors = if (needsRoot) {
-            read(listOf("/system/bin/su", "-c", command.joinToString(" ")))
-        } else {
-            read(command) ?: run {
-                needsRoot = true
-                Log.d(TAG, "USB neighbor lookup requires su")
-                read(listOf("/system/bin/su", "-c", command.joinToString(" ")))
-            }
+            emptyList()
         }
-        return neighbors?.lineSequence()?.mapNotNull { line ->
-            val fields = line.trim().split(WHITESPACE)
-            fields.firstOrNull()?.takeIf { ip ->
-                ip.matches(IPV4) && "lladdr" in fields && fields.last() in USABLE_STATES
-            }
-        }?.firstOrNull()?.let { "$it:$port" }
+    }
+
+    fun peers(links: List<Link>, port: Int): List<Peer> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
+        return links.flatMap { link ->
+            neighbors(link.name).lineSequence().mapNotNull { line ->
+                val fields = line.trim().split(WHITESPACE)
+                fields.firstOrNull()?.takeIf { ip ->
+                    ip.matches(IPV4) && ip !in link.addresses && "lladdr" in fields &&
+                        fields.any { it in USABLE_STATES }
+                }?.let { Peer(link, "$it:$port") }
+            }.toList()
+        }.distinct()
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.O)
+    private fun neighbors(name: String): String {
+        val command = listOf("/system/bin/ip", "-4", "neigh", "show", "dev", name, "nud", "all")
+        if (!needsRoot) {
+            val direct = read(command)
+            if (direct != null) return direct
+            needsRoot = true
+            Log.d(TAG, "USB neighbor lookup requires su")
+        }
+        return read(listOf("/system/bin/su", "-c", command.joinToString(" "))).orEmpty()
     }
 
     @android.annotation.TargetApi(Build.VERSION_CODES.O)
@@ -67,6 +80,6 @@ internal class UsbRelay {
         val USB_INTERFACE = Regex("(?:rndis|ncm|usb)[0-9]*")
         val IPV4 = Regex("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")
         val WHITESPACE = Regex("\\s+")
-        val USABLE_STATES = setOf("REACHABLE", "STALE", "DELAY", "PROBE", "PERMANENT")
+        val USABLE_STATES = setOf("REACHABLE", "STALE", "DELAY", "PROBE", "NOARP", "PERMANENT")
     }
 }

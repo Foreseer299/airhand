@@ -116,48 +116,90 @@ class ControllerClient(private val settings: SettingsStore) {
         if (previous != 0L) Native.ctlStop(previous)
     }
 
+    private data class UsbProbe(val peer: UsbRelay.Peer, val handle: Long, val deadline: Long)
+
     private fun pump(s: Settings) {
         val owner = Thread.currentThread()
         val wifi = s.server.trim()
         val port = wifi.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 }
         val usb = UsbRelay()
-        var currentUsb: String? = null
-        var lastPeer: String? = null
-        var retryAt = 0L
+        var currentUsb: UsbRelay.Peer? = null
+        var lastUsb: UsbRelay.Peer? = null
+        var links = emptyList<UsbRelay.Link>()
+        var peers = emptyList<UsbRelay.Peer>()
+        var probe: UsbProbe? = null
+        val retryAt = mutableMapOf<UsbRelay.Peer, Long>()
         var checkAt = 0L
         try {
+            if (!switchTo(owner, open(s, wifi, s.fingerprint), null)) return
             while (worker === owner) {
                 val now = SystemClock.elapsedRealtime()
                 if (now >= checkAt) {
                     checkAt = now + USB_CHECK_MS
-                    // A discovered address must present the same configured (or previously learned) certificate.
-                    val pin = s.fingerprint.ifBlank { settings.value.learnedFp.orEmpty() }
-                    val peer = port?.takeIf { pin.isNotBlank() }?.let(usb::address)?.takeUnless { it == wifi }
-                    if (peer != lastPeer) retryAt = 0L
-                    lastPeer = peer
-                    if (currentUsb != null && currentUsb != peer) {
-                        Log.i(TAG, "USB relay disconnected, returning to Wi-Fi $wifi")
+                    val detected = usb.links()
+                    if (detected != links) {
+                        Log.i(TAG, "USB IPv4 links: $detected")
+                        links = detected
+                        retryAt.keys.removeAll { it.link !in links }
+                    }
+                    if (currentUsb?.let { it.link !in links } == true) {
+                        Log.i(TAG, "USB link removed, returning to Wi-Fi $wifi")
                         currentUsb = null
                         if (!switchTo(owner, open(s, wifi, s.fingerprint), null)) return
                     }
-                    if (currentUsb == null && peer != null && now >= retryAt && worker === owner) {
-                        val candidate = open(s, peer, pin)
-                        if (checkUsb(owner, candidate)) {
-                            if (!switchTo(owner, candidate, "USB · $peer")) return
-                            currentUsb = peer
-                        } else {
-                            Native.ctlStop(candidate)
-                            retryAt = SystemClock.elapsedRealtime() + USB_RETRY_MS
-                            Log.i(TAG, "USB relay $peer unavailable, using Wi-Fi $wifi")
+                    // Keep the Wi-Fi controller running while a USB candidate does the pinned handshake.
+                    val pin = s.fingerprint.ifBlank { settings.value.learnedFp.orEmpty() }
+                    if (currentUsb == null && probe == null && pin.isNotBlank() && port != null) {
+                        val detectedPeers = usb.peers(links, port).filter { it.address != wifi }
+                        if (detectedPeers != peers) {
+                            Log.i(TAG, "USB relay candidates: $detectedPeers")
+                            peers = detectedPeers
                         }
-                    }
-                    if (handle == 0L && worker === owner) {
-                        if (!switchTo(owner, open(s, wifi, s.fingerprint), null)) return
+                        // The neighbor cache can be empty just after reconnecting to the same subnet.
+                        val remembered = lastUsb?.let { previous ->
+                            links.firstOrNull { it.name == previous.link.name && it.addresses == previous.link.addresses }
+                                ?.let { previous.copy(link = it) }
+                        }
+                        val candidates = if (remembered == null) peers else peers + remembered
+                        val peer = candidates.firstOrNull { now >= (retryAt[it] ?: 0L) }
+                        if (peer != null) {
+                            retryAt[peer] = now + USB_RETRY_MS
+                            probe = try {
+                                Log.d(TAG, "Probing USB relay ${peer.address} on ${peer.link.name}")
+                                UsbProbe(peer, open(s, peer.address, pin), SystemClock.elapsedRealtime() + USB_CONNECT_MS)
+                            } catch (e: IllegalArgumentException) {
+                                Log.w(TAG, "Cannot probe USB relay ${peer.address}: ${e.message}")
+                                null
+                            }
+                        }
                     }
                 }
 
-                val h = handle
-                val e = event(h, 250) ?: continue
+                probe?.let { candidate ->
+                    val state = event(candidate.handle, 0)?.takeIf { it.optString("type") == "server" }
+                        ?.let { ServerState.parse(it.getJSONObject("state")) }
+                    val failure = when {
+                        candidate.peer.link !in links -> "USB link removed"
+                        state is ServerState.Disconnected -> state.reason.kind
+                        state == ServerState.Connected -> {
+                            probe = null
+                            if (!switchTo(owner, candidate.handle, "USB · ${candidate.peer.address}")) return
+                            currentUsb = candidate.peer
+                            lastUsb = candidate.peer
+                            null
+                        }
+                        now >= candidate.deadline -> "handshake timed out"
+                        else -> null
+                    }
+                    if (failure != null) {
+                        probe = null
+                        Native.ctlStop(candidate.handle)
+                        retryAt[candidate.peer] = now + USB_RETRY_MS
+                        Log.i(TAG, "USB relay ${candidate.peer.address} unavailable ($failure), keeping Wi-Fi $wifi")
+                    }
+                }
+
+                val e = event(handle, 250) ?: continue
                 var usbLost = false
                 synchronized(lock) {
                     if (worker !== owner) return
@@ -165,7 +207,7 @@ class ControllerClient(private val settings: SettingsStore) {
                         "server" -> {
                             val state = ServerState.parse(e.getJSONObject("state"))
                             usbLost = currentUsb != null && state is ServerState.Disconnected
-                            if (!usbLost) publish(state, currentUsb?.let { "USB · $it" } ?: "Wi-Fi · $wifi")
+                            if (!usbLost) publish(state, currentUsb?.let { "USB · ${it.address}" } ?: "Wi-Fi · $wifi")
                         }
                         "hostOnline" -> _hostOnline.tryEmit(e.optInt("code").toString())
                         "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
@@ -173,9 +215,9 @@ class ControllerClient(private val settings: SettingsStore) {
                     }
                 }
                 if (usbLost) {
-                    Log.i(TAG, "USB relay $currentUsb lost, returning to Wi-Fi $wifi")
+                    Log.i(TAG, "USB relay ${currentUsb?.address} lost, returning to Wi-Fi $wifi")
+                    currentUsb?.let { retryAt[it] = SystemClock.elapsedRealtime() + USB_RETRY_MS }
                     currentUsb = null
-                    retryAt = SystemClock.elapsedRealtime() + USB_RETRY_MS
                     if (!switchTo(owner, open(s, wifi, s.fingerprint), null)) return
                 }
             }
@@ -187,34 +229,26 @@ class ControllerClient(private val settings: SettingsStore) {
                     _server.value = ServerState.Disconnected(Problem("failed", e.message))
                 }
             }
+        } finally {
+            probe?.let { Native.ctlStop(it.handle) }
         }
     }
 
     private fun event(h: Long, timeoutMs: Int): JSONObject? =
         Native.ctlPollEvent(h, timeoutMs)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
-    private fun checkUsb(owner: Thread, candidate: Long): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + USB_CONNECT_MS
-        while (worker === owner && SystemClock.elapsedRealtime() < deadline) {
-            val e = event(candidate, 250) ?: continue
-            if (e.optString("type") != "server") continue
-            when (ServerState.parse(e.getJSONObject("state"))) {
-                ServerState.Connected -> return true
-                is ServerState.Disconnected -> return false
-                ServerState.Connecting -> Unit
-            }
-        }
-        return false
-    }
-
     private fun switchTo(owner: Thread, next: Long, connectedRoute: String?): Boolean = synchronized(lock) {
         if (worker !== owner) {
             Native.ctlStop(next)
             return false
         }
-        _server.value = ServerState.Connecting
         replaceHandle(next)
-        if (connectedRoute == null) _route.value = null else publish(ServerState.Connected, connectedRoute)
+        if (connectedRoute == null) {
+            _route.value = null
+            _server.value = ServerState.Connecting
+        } else {
+            publish(ServerState.Connected, connectedRoute)
+        }
         true
     }
 
@@ -231,9 +265,9 @@ class ControllerClient(private val settings: SettingsStore) {
     companion object {
         private const val TAG = "airhand"
         private const val IDLE_STOP_MS = 60_000L
-        private const val USB_CHECK_MS = 2_000L
-        private const val USB_CONNECT_MS = 1_500L
-        private const val USB_RETRY_MS = 15_000L
+        private const val USB_CHECK_MS = 1_000L
+        private const val USB_CONNECT_MS = 3_000L
+        private const val USB_RETRY_MS = 2_000L
 
         fun osName(): String = "Android ${Build.VERSION.RELEASE}"
     }

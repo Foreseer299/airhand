@@ -21,7 +21,7 @@ internal class UsbRelay {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().mapNotNull { network ->
                 if (!network.name.matches(USB_INTERFACE) || !network.isUp) return@mapNotNull null
                 val addresses = network.inetAddresses.toList().filterIsInstance<Inet4Address>()
-                    .map { it.hostAddress }.sorted()
+                    .mapNotNull { it.hostAddress }.sorted()
                 Link(network.name, network.index, addresses).takeIf { addresses.isNotEmpty() }
             }
         } catch (e: SocketException) {

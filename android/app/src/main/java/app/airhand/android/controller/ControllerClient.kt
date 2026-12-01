@@ -161,6 +161,7 @@ class ControllerClient(private val settings: SettingsStore) {
                                 ?.let { previous.copy(link = it) }
                         }
                         val candidates = if (remembered == null) peers else peers + remembered
+                        retryAt.keys.retainAll(candidates.toSet())
                         val peer = candidates.firstOrNull { now >= (retryAt[it] ?: 0L) }
                         if (peer != null) {
                             retryAt[peer] = now + USB_RETRY_MS
@@ -194,7 +195,7 @@ class ControllerClient(private val settings: SettingsStore) {
                     if (failure != null) {
                         probe = null
                         Native.ctlStop(candidate.handle)
-                        retryAt[candidate.peer] = now + USB_RETRY_MS
+                        retryAt[candidate.peer] = if (failure == "certMismatch") Long.MAX_VALUE else now + USB_RETRY_MS
                         Log.i(TAG, "USB relay ${candidate.peer.address} unavailable ($failure), keeping Wi-Fi $wifi")
                     }
                 }

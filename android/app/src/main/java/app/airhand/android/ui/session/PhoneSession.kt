@@ -90,6 +90,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -154,7 +155,7 @@ private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_K
  * 放不下（横屏、对方是竖着的手机）就跟着光标挪，光标所在的地方一直在键盘上面（[RemoteView.setKeyboardInset]）。
  * 控制手机时底部有返回 / 主页 / 最近任务三个键。第一次使用某种操作方式时先说明手势。
  * 控制电脑时可以在画面上叠一层游戏按键（菜单 → 屏幕按键，见 [GameControls]），编辑方案时盖上 [GameEditOverlay]。
- * 设置里打开状态信息时画面上方显示它（[StatsHud]）。
+ * 设置里打开状态信息时显示 [StatsHud]，画面靠顶且底部黑边够高时放在黑边内。
  * 横屏还是竖屏：默认跟着手机的方向，设置里关掉自动旋转则跟着对方画面走，菜单里都可以换
  * （[landscape] 是现在的方向，[onRotate] 换到另一个方向，见 [SessionActivity]）。
  */
@@ -271,20 +272,46 @@ fun PhoneSession(
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
             ).filter { it.first !in dismissed }
         if (editor == null) {
-            Column(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
+            // 横屏开着键盘时不显示状态信息：本来就没剩多高了
+            val showStats = settings.showStats && !covered && !(imeVisible && landscape)
+            val safeDrawing = WindowInsets.safeDrawing
+            Layout(
+                modifier = Modifier
+                    .matchParentSize()
+                    .windowInsetsPadding(safeDrawing)
                     .padding(top = 6.dp, start = 12.dp, end = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // 横屏开着键盘时不显示状态信息：本来就没剩多高了
-                if (settings.showStats && !covered && !(imeVisible && landscape)) StatsHud(session)
-                messages.forEach { (key, text) ->
-                    Box(Modifier.padding(horizontal = 44.dp)) {
-                        NoticePill(text) { dismissed = dismissed + key }
+                content = {
+                    Box { if (showStats) StatsHud(session) }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        messages.forEach { (key, text) ->
+                            Box(Modifier.padding(horizontal = 44.dp)) {
+                                NoticePill(text) { dismissed = dismissed + key }
+                            }
+                        }
                     }
+                },
+            ) { (hud, notices), constraints ->
+                val loose = constraints.copy(minWidth = 0, minHeight = 0)
+                val hudPlaceable = hud.measure(loose)
+                val gap = 6.dp.roundToPx()
+                // RemoteView 已经扣除了远端导航栏，安全区可能再占用一部分黑边。
+                val extraBottomInset = safeDrawing.getBottom(this) - navBar.roundToPx()
+                val letterboxHeight = view.bottomLetterboxHeight - extraBottomInset.coerceAtLeast(0)
+                val bottomOffset = if (showStats && !imeVisible) {
+                    statsHudBottomOffset(letterboxHeight, hudPlaceable.height, gap)
+                } else null
+                val noticesY = if (showStats && bottomOffset == null) {
+                    (hudPlaceable.height + gap).coerceAtMost(loose.maxHeight)
+                } else 0
+                val noticesPlaceable = notices.measure(loose.copy(maxHeight = loose.maxHeight - noticesY))
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    val safeBottom = constraints.maxHeight + extraBottomInset.coerceAtMost(0)
+                    val hudY = if (bottomOffset != null) safeBottom - bottomOffset - hudPlaceable.height else 0
+                    hudPlaceable.placeRelative((constraints.maxWidth - hudPlaceable.width) / 2, hudY)
+                    noticesPlaceable.placeRelative((constraints.maxWidth - noticesPlaceable.width) / 2, noticesY)
                 }
             }
         }

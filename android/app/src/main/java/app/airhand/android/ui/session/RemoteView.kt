@@ -28,6 +28,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -77,6 +80,10 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private var videoH = 0
     private val content = RectF()
     private val density = resources.displayMetrics.density
+
+    /** Height below the rendered video, within this view, when top alignment is enabled. */
+    internal var bottomLetterboxHeight by mutableIntStateOf(0)
+        private set
 
     /** 只看画面（电视）：不处理触摸、不发送输入 */
     var interactive = true
@@ -390,6 +397,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         m.setScale(content.width() / width, content.height() / height)
         m.postTranslate(content.left, content.top)
         texture.setTransform(m)
+        bottomLetterboxHeight = if (videoAtTop) (height - ceil(content.bottom).toInt()).coerceAtLeast(0) else 0
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())
     }

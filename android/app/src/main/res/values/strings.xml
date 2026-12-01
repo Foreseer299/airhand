@@ -189,7 +189,7 @@
     <string name="av_sync">A/V sync</string>
     <string name="av_sync_desc">Align picture and sound for videos, with extra control latency. Active while sound is playing.</string>
     <string name="show_stats">Show stats overlay</string>
-    <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>
+    <string name="show_stats_desc">Show the connection path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames</string>
     <string name="auto_rotate">Auto-rotate screen</string>
     <string name="auto_rotate_desc">Follow your phone\'s physical orientation automatically; you can still rotate manually in the menu</string>
     <string name="double_tap_keyboard">Double-tap menu button for keyboard</string>

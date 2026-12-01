@@ -70,6 +70,8 @@ enum class WheelMode(val id: String) {
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
+    /** 同一台局域网中转服务器的主机名，用于 Wi-Fi 地址变更后的 .local 查询 */
+    val wifiHostName: String = "",
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
@@ -142,6 +144,7 @@ data class Settings(
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
+        .put("wifiHostName", wifiHostName)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
@@ -188,6 +191,7 @@ data class Settings(
             val tips = o.optJSONArray("tipsSeen")
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
+                wifiHostName = o.optString("wifiHostName"),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),

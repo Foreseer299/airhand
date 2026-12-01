@@ -366,7 +366,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             onDismiss = { dialog = null },
             onSave = { v ->
                 dialog = null
-                app.updateSettings { it.copy(server = v.trim()) }
+                app.updateSettings { if (it.server == v.trim()) it else it.copy(server = v.trim(), wifiHostName = "") }
             },
         )
         "fingerprint" -> EditTextDialog(

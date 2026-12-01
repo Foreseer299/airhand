@@ -540,6 +540,9 @@ class RemoteSession(
                     mediaPath = path
                     mediaTransport = peer?.let { client.mediaTransport(connection, it, local) }
                     if (peer != null && mediaTransport != null) Log.i(TAG, "Video transport $mediaTransport, direct=$direct, peer=$peer, local=$local")
+                    if (direct && peer != null) mediaTransport?.let { transport ->
+                        hello.value?.let { client.observeRelay(connection, it.hostname, peer, transport) }
+                    }
                 }
                 stats.value = Stats(
                     fps = e.optDouble("fps").toFloat(),

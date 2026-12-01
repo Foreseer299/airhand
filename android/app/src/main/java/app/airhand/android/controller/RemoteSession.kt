@@ -182,6 +182,7 @@ class RemoteSession(
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
+        isWindowsHost = { hello.value?.platform == OsKind.WINDOWS },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = { decoderStats.value = it },
     )

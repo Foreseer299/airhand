@@ -160,6 +160,17 @@ fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
+fn set_desktop_color(media_type: &IMFMediaType) -> Result<()> {
+    // BGRA 转 NV12 使用 BT.709 矩阵和有限范围，保留桌面的 sRGB 传递函数。
+    unsafe {
+        media_type.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+        media_type.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+        media_type.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB.0 as u32)?;
+        media_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+    }
+    Ok(())
+}
+
 // ───────────────────────────── GPU 零拷贝 ─────────────────────────────
 
 /// 视频处理器输出的 NV12 纹理轮流用几个：编码器可能还拿着上一帧
@@ -598,6 +609,7 @@ impl MfEncoder {
                 }
                 Codec::AV1 | Codec::Unknown(_) => {}
             }
+            set_desktop_color(&out).context("output color information")?;
             transform
                 .SetOutputType(0, &out, 0)
                 .context("SetOutputType")?;
@@ -610,6 +622,7 @@ impl MfEncoder {
             inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
+            set_desktop_color(&inp).context("NV12 color information")?;
             transform
                 .SetInputType(0, &inp, 0)
                 .context("SetInputType(NV12)")?;
@@ -894,6 +907,7 @@ impl MfEncoder {
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     unsafe {
                         let ty = self.transform.GetOutputAvailableType(0, 0)?;
+                        set_desktop_color(&ty).context("output color information")?;
                         self.transform.SetOutputType(0, &ty, 0)?;
                         self.seq_header = Self::sequence_header(&self.transform);
                     }

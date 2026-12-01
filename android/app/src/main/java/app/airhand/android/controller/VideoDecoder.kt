@@ -53,6 +53,7 @@ class VideoPacket(
 class VideoDecoder(
     private val sync: AvSync,
     private val requestKeyframe: () -> Unit,
+    private val isWindowsHost: () -> Boolean,
     private val onError: (String) -> Unit = {},
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
@@ -229,6 +230,12 @@ class VideoDecoder(
         val parameterSets = csd(p)
         fun basic() = MediaFormat.createVideoFormat(p.codec.mime, p.width, p.height).apply {
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, (p.width * p.height * 3 / 2).coerceAtLeast(p.length * 2))
+            if (p.codec == Codec.H264 && isWindowsHost()) {
+                // NVIDIA 的 H.264 MFT 可能省略或错误标记传递函数。MediaCodec 把这些值用作默认值。
+                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                setInteger(MediaFormat.KEY_COLOR_TRANSFER, COLOR_TRANSFER_SRGB)
+            }
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
         }
         val format = basic()
@@ -333,6 +340,8 @@ class VideoDecoder(
 
     companion object {
         private const val TAG = "airhand"
+        // MediaFormat 的 sRGB 传递函数值只在 Android 平台内部公开。
+        private const val COLOR_TRANSFER_SRGB = 2
         private const val MAX_PENDING = 12
         private const val MAX_SYNC_PENDING = 120
         private const val MAX_PENDING_BYTES = 32 * 1024 * 1024

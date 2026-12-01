@@ -1,0 +1,79 @@
+name: Build custom Airhand
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'fix/**'
+
+permissions:
+  contents: read
+
+env:
+  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
+  AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+
+jobs:
+  windows:
+    name: Windows x64 EXE
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install NASM for OpenH264
+        shell: bash
+        run: |
+          if choco install nasm -y --no-progress; then
+            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          else
+            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+          fi
+      - name: Build desktop executable
+        shell: bash
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npm run tauri build -- --no-bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: airhand-windows-x64
+          path: client/src-tauri/target/release/airhand.exe
+          if-no-files-found: error
+
+  android:
+    name: Android arm64 APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Install Android SDK and NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Build debug-signed APK
+        working-directory: android
+        run: ./gradlew assembleDebug -Pairhand.abis=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process
+      - name: Verify APK signature
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: airhand-android-arm64
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

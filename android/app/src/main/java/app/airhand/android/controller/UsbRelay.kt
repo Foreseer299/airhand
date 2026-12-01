@@ -35,8 +35,13 @@ internal class UsbRelay {
         return links.flatMap { link ->
             neighbors(link.name).lineSequence().mapNotNull { line ->
                 val fields = line.trim().split(WHITESPACE)
+                val macField = fields.indexOf("lladdr")
+                if (macField == -1) return@mapNotNull null
+                // `nud all` also lists multicast and broadcast MACs as NOARP entries.
+                val firstMacByte = fields.getOrNull(macField + 1)?.substringBefore(':')?.toIntOrNull(16)
+                if (firstMacByte == null || (firstMacByte and 1) != 0) return@mapNotNull null
                 fields.firstOrNull()?.takeIf { ip ->
-                    ip.matches(IPV4) && ip !in link.addresses && "lladdr" in fields &&
+                    ip.matches(IPV4) && ip !in link.addresses &&
                         fields.any { it in USABLE_STATES }
                 }?.let { Peer(link, "$it:$port") }
             }.toList()

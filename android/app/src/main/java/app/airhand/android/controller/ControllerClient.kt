@@ -162,7 +162,8 @@ class ControllerClient(private val settings: SettingsStore) {
                         }
                         val candidates = if (remembered == null) peers else peers + remembered
                         retryAt.keys.retainAll(candidates.toSet())
-                        val peer = candidates.firstOrNull { now >= (retryAt[it] ?: 0L) }
+                        val peer = candidates.asSequence().filter { now >= (retryAt[it] ?: 0L) }
+                            .minByOrNull { retryAt[it] ?: 0L }
                         if (peer != null) {
                             retryAt[peer] = now + USB_RETRY_MS
                             probe = try {

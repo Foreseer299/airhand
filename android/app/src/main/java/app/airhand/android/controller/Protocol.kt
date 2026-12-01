@@ -139,6 +139,9 @@ object Commands {
 
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
+
+    fun privacyResolution(sid: Int, width: Int, height: Int): JSONObject =
+        cmd("privacyResolution", sid).put("resolution", JSONObject().put("width", width).put("height", height))
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
 }

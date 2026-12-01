@@ -93,6 +93,7 @@ impl Default for Mode {
 pub struct Privacy {
     pub state: PrivacyState,
     pub detail: Option<String>,
+    pub modes: Option<Vec<airhand_proto::session::VirtualResolution>>,
 }
 
 struct Hub {
@@ -132,6 +133,14 @@ struct Wanted {
     running: bool,
     /// 进程要退出了：管理线程恢复原样之后结束
     stopping: bool,
+    #[cfg(windows)]
+    turn_off_display: bool,
+    #[cfg(windows)]
+    modes: Option<Vec<airhand_proto::session::VirtualResolution>>,
+    #[cfg(windows)]
+    requested_mode: Option<airhand_proto::session::VirtualResolution>,
+    #[cfg(windows)]
+    mode_error: Option<String>,
 }
 
 impl Wanted {
@@ -165,6 +174,7 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
     privacy: watch::Sender::new(Privacy {
         state: PrivacyState::Unavailable,
         detail: None,
+        modes: None,
     }),
     displays: watch::Sender::new(0),
 });
@@ -195,7 +205,15 @@ fn publish(w: &Wanted) {
     } else {
         (PrivacyState::Off, None)
     };
-    let p = Privacy { state, detail };
+    #[cfg(windows)]
+    let (detail, modes) = if state == PrivacyState::On {
+        (w.mode_error.clone(), w.modes.clone())
+    } else {
+        (detail, None)
+    };
+    #[cfg(not(windows))]
+    let modes = None;
+    let p = Privacy { state, detail, modes };
     HUB.privacy.send_if_modified(|old| {
         let changed = *old != p;
         *old = p;
@@ -232,6 +250,10 @@ pub fn join(session_id: u64) -> Lease {
     let mut w = HUB.wants.lock().unwrap();
     w.sessions.insert(session_id);
     w.idle_since = None;
+    #[cfg(windows)]
+    {
+        w.turn_off_display = false;
+    }
     w.usable = usable;
     #[cfg(target_os = "macos")]
     {
@@ -278,6 +300,18 @@ impl Lease {
         w.poke();
     }
 
+    #[cfg(windows)]
+    pub fn set_privacy_resolution(&self, resolution: airhand_proto::session::VirtualResolution) {
+        let mut w = HUB.wants.lock().unwrap();
+        if w.on && w.privacy(Instant::now()) && w.sessions.contains(&self.session_id)
+            && w.modes.as_ref().is_some_and(|modes| modes.contains(&resolution))
+        {
+            w.requested_mode = Some(resolution);
+            w.mode_error = None;
+            w.poke();
+        }
+    }
+
     /// 防窥模式的状态；这个平台没有防窥模式时为 `None`（不告诉控制端，它就不显示这个开关）
     pub fn privacy(&self) -> Option<Privacy> {
         HAS_PRIVACY.then(|| HUB.privacy.borrow().clone())
@@ -319,13 +353,32 @@ impl Drop for Lease {
 /// 远程控制结束了（或者打开防窥的控制端走了、不会回来了，见 `host::ending`）：打开防窥的会话都不在的话，
 /// 防窥马上关掉。还有会话开着它（例如断线的控制端带着它重连上了）时什么也不做
 pub fn release_privacy() {
+    release(&mut HUB.wants.lock().unwrap());
+}
+
+#[cfg(windows)]
+pub(super) fn restore_and_turn_off_display() {
     let mut w = HUB.wants.lock().unwrap();
+    release(&mut w);
+    if !w.sessions.is_empty() {
+        return;
+    }
+    if w.running {
+        w.turn_off_display = true;
+        w.poke();
+    } else {
+        drop(w);
+        super::ending::turn_off_display();
+    }
+}
+
+fn release(w: &mut Wanted) {
     if !w.holders.is_empty() || w.linger.is_none() {
         return;
     }
     w.linger = None;
     tracing::info!("privacy mode ends with the remote control");
-    publish(&w);
+    publish(w);
     w.poke();
 }
 

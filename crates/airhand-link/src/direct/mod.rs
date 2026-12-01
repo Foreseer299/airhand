@@ -54,6 +54,12 @@ pub(crate) async fn candidates(
     let Ok(local) = endpoint.local_addr() else {
         return out;
     };
+    if !local.ip().is_unspecified() {
+        if !out.contains(&local) {
+            out.push(local);
+        }
+        return out;
+    }
     for to in [canonical(relay.remote_address()), PUBLIC_V4, PUBLIC_V6] {
         if to.is_ipv6() && local.is_ipv4() {
             continue;

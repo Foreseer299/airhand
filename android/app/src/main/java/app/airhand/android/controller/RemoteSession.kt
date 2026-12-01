@@ -12,6 +12,7 @@ import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.EncoderInfo
 import app.airhand.android.core.HostHello
+import app.airhand.android.core.MediaTransport
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
@@ -128,6 +129,10 @@ class RemoteSession(
 
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
+    val privacyModes = MutableStateFlow<List<Pair<Int, Int>>>(emptyList())
+
+    fun setPrivacyResolution(width: Int, height: Int) =
+        command { Commands.privacyResolution(it, width, height) }
 
     /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
     @Volatile
@@ -172,6 +177,8 @@ class RemoteSession(
     @Volatile
     private var background = false
     private var connectedOnce = false
+    private var mediaPath: Triple<String?, String?, Boolean>? = null
+    private var mediaTransport: MediaTransport? = null
 
     /** 被控端按槽位缓存的光标形状（动画光标反复用到的那几帧只传一次，见 [Media]）。只在一个会话里有效，只在会话线程上用 */
     private val cursorSlots = HashMap<Int, CursorState>()
@@ -251,7 +258,8 @@ class RemoteSession(
                     _phase.value = Phase.Failed(serverProblem)
                     break
                 }
-                val h = client.handle()
+                val connection = client.connection()
+                val h = connection.handle
                 val settings = currentSettings()
                 sentSettings = settings
                 // 开始时的画质和要不要声音在端到端握手里就告诉对方：它一开始就按这个建编码器
@@ -269,11 +277,12 @@ class RemoteSession(
                 if (ok != null) {
                     attempts = 0
                     onConnected(h, ok)
-                    val end = pump(h, ok.getInt("sid")) ?: break
+                    val end = pump(connection, ok.getInt("sid")) ?: break
                     sid = -1
                     resetPrivacy()
                     decoder.resetStream()
                     stats.value = null
+                    mediaPath = null
                     stopAudio()
                     if (closed) break
                     if (!end.second) {
@@ -282,9 +291,10 @@ class RemoteSession(
                         break
                     }
                     _phase.value = Phase.Reconnecting(end.first)
-                    sleep(RETRY_MS)
+                    if (client.connection() == connection) sleep(RETRY_MS)
                     continue
                 }
+                if (client.connection() != connection) continue
                 val p = Problem.parse(r.optJSONObject("err"))
                 attempts++
                 when (p.kind) {
@@ -381,12 +391,17 @@ class RemoteSession(
     }
 
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */
-    private fun pump(h: Long, sid: Int): Pair<Problem, Boolean>? {
+    private fun pump(connection: ControllerClient.Connection, sid: Int): Pair<Problem, Boolean>? {
+        val h = connection.handle
         var quickNulls = 0
         while (!closed) {
-            if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
             val t0 = SystemClock.elapsedRealtime()
             val b = Native.ctlPollSession(h, sid, 250)
+            val next = client.connection()
+            if (next != connection) {
+                Log.i(TAG, "Reconnecting active session on relay change: ${connection.usb?.address ?: "Wi-Fi"} -> ${next.usb?.address ?: "Wi-Fi"}")
+                return Problem("serverLost", "connection restarted") to true
+            }
             if (b == null) {
                 // 队列不在了（不应该发生）：别空转
                 if (SystemClock.elapsedRealtime() - t0 < 50 && ++quickNulls > 20) return Problem("sessionEnded") to true
@@ -400,7 +415,7 @@ class RemoteSession(
                     Native.ctlCall(h, Commands.disconnect(sid).toString())
                     return Problem.parse(e.optJSONObject("reason")) to e.optBoolean("retry", true)
                 }
-                handleEvent(e)
+                handleEvent(e, connection)
             } else {
                 handlePacket(h, sid, b)
             }
@@ -455,7 +470,7 @@ class RemoteSession(
         }
     }
 
-    private fun handleEvent(e: JSONObject) {
+    private fun handleEvent(e: JSONObject, connection: ControllerClient.Connection) {
         when (e.optString("type")) {
             "hello" -> {
                 val codecs = e.optJSONArray("codecs").strings().mapNotNull { Codec.fromWire(it) }
@@ -493,16 +508,26 @@ class RemoteSession(
                 frameLimit = null
                 refreshSettings()
             }
-            "stats" -> stats.value = Stats(
-                fps = e.optDouble("fps").toFloat(),
-                kbps = e.optDouble("kbps").toFloat(),
-                rttMs = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat(),
-                width = e.optInt("width"),
-                height = e.optInt("height"),
-                direct = e.optBoolean("direct"),
-                jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
-                stallPct = e.optDouble("stallPct").toFloat(),
-            )
+            "stats" -> {
+                val path = Triple(e.optStringOrNull("peerIp"), e.optStringOrNull("localIp"), e.optBoolean("direct"))
+                if (path != mediaPath) {
+                    val (peer, local, direct) = path
+                    mediaPath = path
+                    mediaTransport = peer?.let { client.mediaTransport(connection, it, local) }
+                    if (peer != null) Log.i(TAG, "Video transport $mediaTransport, direct=$direct, peer=$peer, local=$local")
+                }
+                stats.value = Stats(
+                    fps = e.optDouble("fps").toFloat(),
+                    kbps = e.optDouble("kbps").toFloat(),
+                    rttMs = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat(),
+                    width = e.optInt("width"),
+                    height = e.optInt("height"),
+                    direct = e.optBoolean("direct"),
+                    transport = mediaTransport,
+                    jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
+                    stallPct = e.optDouble("stallPct").toFloat(),
+                )
+            }
             "notice" -> {
                 val o = e.optJSONObject("notice") ?: return
                 val n = Notice(
@@ -549,6 +574,11 @@ class RemoteSession(
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
+                val modes = e.optJSONArray("modes")
+                privacyModes.value = if (modes == null) emptyList() else List(modes.length()) { i ->
+                    val mode = modes.getJSONObject(i)
+                    mode.getInt("width") to mode.getInt("height")
+                }
                 privacyState.value = s
             }
         }
@@ -558,6 +588,7 @@ class RemoteSession(
     private fun resetPrivacy() {
         privacyState.value = null
         privacyDetail.value = null
+        privacyModes.value = emptyList()
     }
 
     /** 现在能不能把手机上的文件放进对方的剪贴板（连着） */

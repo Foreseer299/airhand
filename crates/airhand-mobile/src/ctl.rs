@@ -33,7 +33,7 @@ pub struct LinkSettings {
     pub server: String,
     #[cfg(target_os = "android")]
     #[serde(default)]
-    pub android_network: Option<u64>,
+    pub android_usb: Option<airhand_link::net::AndroidUsb>,
     /// 设置里填的证书指纹；空字符串表示第一次连上时记下（见 `airhand_link::net`）
     #[serde(default)]
     pub fingerprint: String,
@@ -115,7 +115,7 @@ impl LinkSettings {
         .with_store(Arc::new(EventTrust { mem, events }));
         #[cfg(target_os = "android")]
         let link = LinkConfig {
-            android_network: self.android_network,
+            android_usb: self.android_usb,
             ..link
         };
         Ok(link)

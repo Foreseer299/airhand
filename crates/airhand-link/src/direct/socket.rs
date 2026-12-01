@@ -107,20 +107,28 @@ pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 /// 绑定一个给 quinn 用、也能打洞的 UDP socket：双栈的；开不了双栈时按 `peer`（要连的服务器）的地址族开
 pub(crate) fn bind(
     peer: SocketAddr,
-    #[cfg(target_os = "android")] android_network: Option<u64>,
+    #[cfg(target_os = "android")] android_usb: Option<crate::net::AndroidUsb>,
 ) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-    let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
+    #[cfg(target_os = "android")]
+    let source = android_usb.map(|usb| usb.source);
+    #[cfg(not(target_os = "android"))]
+    let source: Option<Ipv4Addr> = None;
+    let socket = if let Some(ip) = source {
+        crate::udp::bind((ip, 0).into(), false)?
+    } else {
+        crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
         let any: SocketAddr = if peer.is_ipv6() {
             (Ipv6Addr::UNSPECIFIED, 0).into()
         } else {
             (Ipv4Addr::UNSPECIFIED, 0).into()
         };
-        crate::udp::bind(any, false)
-    })?;
+            crate::udp::bind(any, false)
+        })?
+    };
     #[cfg(target_os = "android")]
-    if let Some(network) = android_network {
+    if let Some(network) = android_usb.and_then(|usb| usb.network) {
         use std::os::fd::AsRawFd;
 
         #[link(name = "android")]

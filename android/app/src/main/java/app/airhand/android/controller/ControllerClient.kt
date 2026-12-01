@@ -2,11 +2,13 @@ package app.airhand.android.controller
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import app.airhand.android.core.MediaTransport
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -19,6 +21,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.io.IOException
 import kotlin.concurrent.thread
 
 /**
@@ -29,8 +35,10 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val lock = Any()
 
+    internal data class Connection(val handle: Long, val usb: UsbRelay.Peer?)
+
     @Volatile
-    private var handle = 0L
+    private var active = Connection(0L, null)
     @Volatile
     private var worker: Thread? = null
     private var foreground = false
@@ -94,7 +102,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
         task.start()
     }
 
-    private fun open(s: Settings, address: String, fingerprint: String, networkHandle: Long? = null): Long {
+    private fun open(s: Settings, address: String, fingerprint: String, peer: UsbRelay.Peer? = null): Long {
         val cfg = JSONObject()
             .put("server", address)
             .put("fingerprint", fingerprint)
@@ -103,21 +111,26 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
             .put("os", osName())
             // 本机的端到端加密身份：配对过的电脑靠它认出本机
             .put("identity", settings.identity())
-        if (networkHandle != null) cfg.put("androidNetwork", networkHandle)
+        if (peer != null) {
+            cfg.put("androidUsb", JSONObject()
+                .put("source", peer.source.ip.hostAddress)
+                .put("prefix", peer.source.prefix)
+                .put("network", peer.link.networkHandle))
+        }
         return Native.ctlStart(cfg.toString())
     }
 
     private fun stopLocked() {
         worker = null
-        replaceHandle(0L)
+        replaceHandle(Connection(0L, null))
         _route.value = null
         _server.value = ServerState.Connecting
     }
 
-    private fun replaceHandle(next: Long) {
-        val previous = handle
-        handle = next
-        if (previous != 0L) Native.ctlStop(previous)
+    private fun replaceHandle(next: Connection) {
+        val previous = active
+        active = next
+        if (previous.handle != 0L) Native.ctlStop(previous.handle)
     }
 
     private data class UsbProbe(val peer: UsbRelay.Peer, val handle: Long, val deadline: Long)
@@ -172,7 +185,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
                             retryAt[peer] = now + USB_RETRY_MS
                             probe = try {
                                 Log.d(TAG, "Probing USB relay ${peer.address} on ${peer.link.name}")
-                                val candidate = open(s, peer.address, pin, peer.link.networkHandle)
+                                val candidate = open(s, peer.address, pin, peer)
                                 UsbProbe(peer, candidate, SystemClock.elapsedRealtime() + USB_CONNECT_MS)
                             } catch (e: IllegalArgumentException) {
                                 Log.w(TAG, "Cannot probe USB relay ${peer.address}: ${e.message}")
@@ -190,7 +203,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
                         state is ServerState.Disconnected -> state.reason.kind
                         state == ServerState.Connected -> {
                             probe = null
-                            if (!switchTo(owner, candidate.handle, "USB · ${candidate.peer.address}")) return
+                            if (!switchTo(owner, candidate.handle, candidate.peer)) return
                             currentUsb = candidate.peer
                             lastUsb = candidate.peer
                             null
@@ -206,7 +219,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
                     }
                 }
 
-                val e = event(handle, 250) ?: continue
+                val e = event(active.handle, 250) ?: continue
                 var usbLost = false
                 synchronized(lock) {
                     if (worker !== owner) return
@@ -244,17 +257,17 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
     private fun event(h: Long, timeoutMs: Int): JSONObject? =
         Native.ctlPollEvent(h, timeoutMs)?.let { runCatching { JSONObject(it) }.getOrNull() }
 
-    private fun switchTo(owner: Thread, next: Long, connectedRoute: String?): Boolean = synchronized(lock) {
+    private fun switchTo(owner: Thread, next: Long, usb: UsbRelay.Peer?): Boolean = synchronized(lock) {
         if (worker !== owner) {
             Native.ctlStop(next)
             return false
         }
-        replaceHandle(next)
-        if (connectedRoute == null) {
+        replaceHandle(Connection(next, usb))
+        if (usb == null) {
             _route.value = null
             _server.value = ServerState.Connecting
         } else {
-            publish(ServerState.Connected, connectedRoute)
+            publish(ServerState.Connected, "USB · ${usb.address}")
         }
         true
     }
@@ -267,7 +280,34 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
     }
 
     /** 当前的句柄，没有连接（例如设置不对）时为 0。会话的命令见 [Commands] */
-    fun handle(): Long = handle
+    fun handle(): Long = active.handle
+
+    internal fun connection(): Connection = active
+
+    internal fun mediaTransport(connection: Connection, peerIp: String, localIp: String?): MediaTransport? {
+        return try {
+            val peer = InetAddress.getByName(peerIp)
+            val local = when {
+                localIp != null -> InetAddress.getByName(localIp)
+                connection.usb != null -> connection.usb.source.ip
+                else -> DatagramSocket().use { socket ->
+                    socket.connect(peer, 4433)
+                    socket.localAddress
+                }
+            }
+            val iface = NetworkInterface.getByInetAddress(local)?.name ?: return null
+            if (iface.matches(UsbRelay.USB_INTERFACE)) return MediaTransport.USB
+            @Suppress("DEPRECATION")
+            val wifi = connectivity.allNetworks.any { network ->
+                connectivity.getLinkProperties(network)?.interfaceName == iface &&
+                    connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+            if (wifi) MediaTransport.WIFI else null
+        } catch (e: IOException) {
+            Log.d(TAG, "Cannot determine the media interface for $peerIp", e)
+            null
+        }
+    }
 
     companion object {
         private const val TAG = "airhand"

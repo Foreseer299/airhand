@@ -59,7 +59,7 @@ fn run() {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
-                sessions: w.sessions(now),
+                sessions: !w.turn_off_display && w.sessions(now),
             };
             (wants, w.stopping)
         };
@@ -166,11 +166,11 @@ fn run() {
                 info!("privacy mode: only the virtual display stays on the desktop");
                 // 先记下来：改到一半进程没了，下次启动按它恢复
                 device::set_isolated(true);
+                plan.isolated = true;
                 // 连着好几次都没改成（报错，或者改完了 Windows 又把本机的显示器放回了桌面）：算失败
                 failures += 1;
                 let r = topology::isolate();
                 if r.is_ok() {
-                    plan.isolated = true;
                     mode_set = false;
                     bump();
                 }
@@ -214,10 +214,46 @@ fn run() {
                 bump();
             }
         }
-        // 只留着虚拟显示器、本机的显示器都撤下了，才算开着
-        {
+        let privacy_isolated = plan.isolated && step == Step::Idle && facts.virtual_active
+            && !facts.physical_active && !facts.physical_stale;
+        let (enumerate, requested) = {
             let mut w = HUB.wants.lock().unwrap();
-            let on = plan.isolated && step == Step::Idle && w.privacy(now);
+            if !privacy_isolated || !w.privacy(now) {
+                w.modes = None;
+                w.requested_mode = None;
+                w.mode_error = None;
+            }
+            (privacy_isolated && wants.privacy && w.modes.is_none(), w.requested_mode.take())
+        };
+        let modes = enumerate.then(topology::supported_privacy_modes);
+        let applied = requested.map(|resolution| {
+            let mode = Mode { width: resolution.width.into(), height: resolution.height.into(), hz: 60 };
+            match topology::apply_mode(mode) {
+                Ok(true) => {
+                    info!(?mode, "changed the privacy display resolution");
+                    bump();
+                    None
+                }
+                Ok(false) => Some("the privacy display is no longer active".into()),
+                Err(e) => {
+                    warn!("{e:#}");
+                    Some(e.to_string())
+                }
+            }
+        });
+
+        // 先停用虚拟屏并恢复拓扑，之后再发一次息屏指令。
+        let turn_off_display = {
+            let mut w = HUB.wants.lock().unwrap();
+            let on = privacy_isolated && w.privacy(now);
+            if on {
+                if let Some(modes) = modes {
+                    w.modes = Some(modes);
+                }
+                if let Some(error) = applied {
+                    w.mode_error = error;
+                }
+            }
             if w.on != on {
                 w.on = on;
                 if on {
@@ -228,6 +264,11 @@ fn run() {
             if stopping && step == Step::Idle {
                 break;
             }
+            let restored = step == Step::Restore || (step == Step::Idle && !facts.enabled && !plan.isolated);
+            restored && std::mem::take(&mut w.turn_off_display)
+        };
+        if turn_off_display {
+            super::super::ending::turn_off_display();
         }
         let period = if busy {
             BUSY
@@ -242,6 +283,9 @@ fn run() {
     let mut w = HUB.wants.lock().unwrap();
     w.running = false;
     w.on = false;
+    if std::mem::take(&mut w.turn_off_display) {
+        warn!("the virtual display manager stopped before restoring the topology");
+    }
     w.usable = device::usable();
     super::publish(&w);
     HUB.wake.notify_all();

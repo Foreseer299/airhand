@@ -66,16 +66,29 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
             'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
       - uses: gradle/actions/setup-gradle@v6
-      - name: Build debug-signed APK
+      - name: Restore custom Android signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.AIRHAND_CUSTOM_KEYSTORE_B64 }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/airhand-custom.p12"
+      - name: Build and test the signed custom APK
         working-directory: android
-        run: ./gradlew assembleDebug -Pairhand.abis=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process
+        env:
+          AIRHAND_KEYSTORE: ${{ runner.temp }}/airhand-custom.p12
+          AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.AIRHAND_CUSTOM_KEYSTORE_PASSWORD }}
+          AIRHAND_KEY_ALIAS: airhand-custom
+        run: ./gradlew assembleDebug testDebugUnitTest -Pairhand.custom=true -Pairhand.abis=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process
       - name: Verify and collect APK
         run: |
           apk=(android/app/build/outputs/apk/debug/*.apk)
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "${apk[0]}"
-          cp "${apk[0]}" "$RUNNER_TEMP/app-debug.apk"
+          badging=$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "${apk[0]}")
+          grep -q "^package: name='app.airhand.android.custom' " <<< "$badging"
+          cp "${apk[0]}" "$RUNNER_TEMP/app-custom.apk"
       - uses: actions/upload-artifact@v7
         with:
           name: airhand-android-arm64
-          path: ${{ runner.temp }}/app-debug.apk
+          path: ${{ runner.temp }}/app-custom.apk
           if-no-files-found: error

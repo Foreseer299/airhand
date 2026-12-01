@@ -281,6 +281,8 @@ pub enum SessionEvent {
         frames: u64,
         /// 画面是从直连来的（不经过中转，见 [`crate::direct`]）
         direct: bool,
+        peer_ip: Option<std::net::IpAddr>,
+        local_ip: Option<std::net::IpAddr>,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
     Notice { notice: NoticeView },
@@ -303,6 +305,8 @@ pub enum SessionEvent {
     Privacy {
         state: PrivacyState,
         detail: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        modes: Option<Vec<airhand_proto::session::VirtualResolution>>,
     },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
@@ -382,8 +386,10 @@ struct Stats {
     /// 受丢包影响的帧占百分之几（[`stall_share`]）
     stall_pct: f32,
     last_msg: Instant,
-    /// 最近一帧画面是从直连来的
+    /// 最近一帧画面的实际传输链路。
     direct: bool,
+    peer_ip: Option<std::net::IpAddr>,
+    local_ip: Option<std::net::IpAddr>,
 }
 
 impl Default for Stats {
@@ -403,6 +409,8 @@ impl Default for Stats {
             stall_pct: 0.0,
             last_msg: Instant::now(),
             direct: false,
+            peer_ip: None,
+            local_ip: None,
         }
     }
 }
@@ -543,6 +551,7 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
+    let video_paths = paths.clone();
     // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
     let video_direct = Arc::new(AtomicBool::new(false));
     info!(sid, "session started");
@@ -609,7 +618,14 @@ pub(super) async fn run(
                             s.w = h.width;
                             s.h = h.height;
                         }
+                        let conn = if direct {
+                            video_paths.direct()
+                        } else {
+                            Some(video_paths.relay().clone())
+                        };
                         s.direct = direct;
+                        s.peer_ip = conn.as_ref().map(|c| c.remote_address().ip().to_canonical());
+                        s.local_ip = conn.and_then(|c| c.local_ip()).map(|ip| ip.to_canonical());
                     }
                     on_direct.store(direct, Ordering::Relaxed);
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
@@ -790,14 +806,14 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
                 }
-                HostMsg::Privacy { state, detail } => {
+                HostMsg::Privacy { state, detail, modes } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）
                     let state = if state.is_known() {
                         state
                     } else {
                         PrivacyState::Unavailable
                     };
-                    let _ = out.event(SessionEvent::Privacy { state, detail });
+                    let _ = out.event(SessionEvent::Privacy { state, detail, modes });
                 }
             }
         }
@@ -831,6 +847,8 @@ pub(super) async fn run(
                     height: s.h,
                     frames: s.total,
                     direct: s.direct,
+                    peer_ip: s.peer_ip,
+                    local_ip: s.local_ip,
                 };
                 s.frames = [0; MAX_STREAMS as usize];
                 s.bytes = 0;
@@ -1205,12 +1223,15 @@ mod tests {
             height: 1,
             frames: 2,
             direct: true,
+            peer_ip: Some("10.223.53.227".parse().unwrap()),
+            local_ip: None,
         };
         let sv = serde_json::to_value(&s).unwrap();
         assert_eq!(sv["rttMs"], json!(null));
         assert_eq!(sv["jitterMs"], json!(1.5));
         assert_eq!(sv["stallPct"], json!(0.0));
         assert_eq!(sv["direct"], json!(true));
+        assert_eq!(sv["peerIp"], json!("10.223.53.227"));
         let c = SessionEvent::Closed {
             reason: Problem::from(airhand_proto::session::ByeReason::CodeChanged),
             retry: false,

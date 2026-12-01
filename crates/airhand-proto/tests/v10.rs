@@ -198,6 +198,7 @@ fn session_messages_layout() {
         HostMsg::Privacy {
             state: PrivacyState::On,
             detail: None,
+            modes: None,
         },
         "820e8104",
     );
@@ -205,6 +206,7 @@ fn session_messages_layout() {
         HostMsg::Privacy {
             state: PrivacyState::Failed,
             detail: Some("x".into()),
+            modes: None,
         },
         "820e82056178",
     );

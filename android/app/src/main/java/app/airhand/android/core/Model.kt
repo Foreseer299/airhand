@@ -172,6 +172,8 @@ data class Notice(
  * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
  * `stallPct`：最近收到的画面里受丢包影响的占百分之几（等重传卡住过的，或者收到了却解不了、跳过的）。
  */
+enum class MediaTransport { USB, WIFI }
+
 data class Stats(
     val fps: Float,
     val kbps: Float,
@@ -179,6 +181,7 @@ data class Stats(
     val width: Int,
     val height: Int,
     val direct: Boolean,
+    val transport: MediaTransport?,
     val jitterMs: Float?,
     val stallPct: Float,
 )

@@ -11,8 +11,22 @@ import java.util.concurrent.TimeUnit
 
 /** USB 共享是点对点链路。只读 USB 接口的 IPv4 邻居，连接前还要用已知指纹验证中转服务器。 */
 internal class UsbRelay(private val connectivity: ConnectivityManager) {
-    data class Link(val name: String, val index: Int, val addresses: List<String>, val networkHandle: Long?)
-    data class Peer(val link: Link, val address: String)
+    data class Address(val ip: Inet4Address, val prefix: Int) {
+        fun contains(peer: Inet4Address): Boolean {
+            val a = ip.address
+            val b = peer.address
+            return a.indices.all { i ->
+                val bits = (prefix - i * 8).coerceIn(0, 8)
+                val mask = (0xff shl (8 - bits)) and 0xff
+                (a[i].toInt() and mask) == (b[i].toInt() and mask)
+            }
+        }
+
+        override fun toString() = "${ip.hostAddress}/$prefix"
+    }
+
+    data class Link(val name: String, val index: Int, val addresses: List<Address>, val networkHandle: Long?)
+    data class Peer(val link: Link, val address: String, val source: Address)
 
     private var needsRoot = false
 
@@ -27,8 +41,9 @@ internal class UsbRelay(private val connectivity: ConnectivityManager) {
                 connectivity.getLinkProperties(network)?.interfaceName?.let { it to network.networkHandle }
             }.toMap()
             interfaces.mapNotNull { network ->
-                val addresses = network.inetAddresses.toList().filterIsInstance<Inet4Address>()
-                    .mapNotNull { it.hostAddress }.sorted()
+                val addresses = network.interfaceAddresses.mapNotNull { address ->
+                    (address.address as? Inet4Address)?.let { Address(it, address.networkPrefixLength.toInt()) }
+                }.sortedBy { it.ip.hostAddress }
                 Link(network.name, network.index, addresses, handles[network.name]).takeIf { addresses.isNotEmpty() }
             }
         } catch (e: SocketException) {
@@ -47,10 +62,11 @@ internal class UsbRelay(private val connectivity: ConnectivityManager) {
                 // `nud all` also lists multicast and broadcast MACs as NOARP entries.
                 val firstMacByte = fields.getOrNull(macField + 1)?.substringBefore(':')?.toIntOrNull(16)
                 if (firstMacByte == null || (firstMacByte and 1) != 0) return@mapNotNull null
-                fields.firstOrNull()?.takeIf { ip ->
-                    ip.matches(IPV4) && ip !in link.addresses &&
-                        fields.any { it in USABLE_STATES }
-                }?.let { Peer(link, "$it:$port") }
+                val ip = fields.firstOrNull()?.takeIf { it.matches(IPV4) } ?: return@mapNotNull null
+                if (fields.none { it in USABLE_STATES }) return@mapNotNull null
+                val peer = java.net.InetAddress.getByName(ip) as Inet4Address
+                val source = link.addresses.firstOrNull { it.ip != peer && it.contains(peer) } ?: return@mapNotNull null
+                Peer(link, "$ip:$port", source)
             }.toList()
         }.distinct()
     }
@@ -87,8 +103,8 @@ internal class UsbRelay(private val connectivity: ConnectivityManager) {
         }
     }
 
-    private companion object {
-        const val TAG = "airhand"
+    companion object {
+        private const val TAG = "airhand"
         val USB_INTERFACE = Regex("(?:rndis|ncm|usb)[0-9]*")
         val IPV4 = Regex("(?:[0-9]{1,3}\\.){3}[0-9]{1,3}")
         val WHITESPACE = Regex("\\s+")

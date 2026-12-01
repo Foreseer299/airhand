@@ -163,7 +163,7 @@ impl Plan {
             if !f.virtual_connected {
                 return Step::Wait;
             }
-            if !self.isolated || !f.virtual_active || f.physical_active {
+            if !self.isolated || !f.virtual_active || f.physical_active || f.physical_stale {
                 return Step::Isolate;
             }
             return Step::Idle;

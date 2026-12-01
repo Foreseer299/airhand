@@ -54,9 +54,24 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
-    /// Android 本地网络的句柄。仅对显式选择的 USB 中转连接设置。
     #[cfg(target_os = "android")]
-    pub android_network: Option<u64>,
+    pub android_usb: Option<AndroidUsb>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct AndroidUsb {
+    pub source: std::net::Ipv4Addr,
+    pub prefix: u8,
+    pub network: Option<u64>,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidUsb {
+    pub(crate) fn contains(self, addr: SocketAddr) -> bool {
+        let std::net::IpAddr::V4(ip) = addr.ip().to_canonical() else { return false };
+        (u32::from(self.source) ^ u32::from(ip)).leading_zeros() >= u32::from(self.prefix)
+    }
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -130,7 +145,7 @@ impl LinkConfig {
             name: name.into(),
             os: os.into(),
             #[cfg(target_os = "android")]
-            android_network: None,
+            android_usb: None,
         })
     }
 
@@ -316,13 +331,13 @@ async fn attempt(
     sni: Arc<str>,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
-    #[cfg(target_os = "android")] android_network: Option<u64>,
+    #[cfg(target_os = "android")] android_usb: Option<AndroidUsb>,
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
     let (socket, punch, runtime) = crate::direct::bind(
         addr,
         #[cfg(target_os = "android")]
-        android_network,
+        android_usb,
     )
     .context("can't create a UDP socket")?;
     let mut endpoint =
@@ -350,7 +365,7 @@ async fn connect_any(
     sni: String,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
-    #[cfg(target_os = "android")] android_network: Option<u64>,
+    #[cfg(target_os = "android")] android_usb: Option<AndroidUsb>,
 ) -> Result<Attempt> {
     const STAGGER: Duration = Duration::from_millis(250);
     type Attempts = JoinSet<Result<Attempt>>;
@@ -365,7 +380,7 @@ async fn connect_any(
             expected,
             mismatch.clone(),
             #[cfg(target_os = "android")]
-            android_network,
+            android_usb,
         ));
     };
     if let Some(addr) = next.next() {
@@ -443,7 +458,7 @@ async fn handshake(
         expected,
         mismatch,
         #[cfg(target_os = "android")]
-        cfg.android_network,
+        cfg.android_usb,
     )
     .await?;
     let (mut send, mut recv) = conn.open_bi().await?;

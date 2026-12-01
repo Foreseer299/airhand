@@ -228,7 +228,17 @@ pub enum HostMsg {
         state: PrivacyState,
         #[n(1)]
         detail: Option<String>,
+        #[n(2)]
+        modes: Option<Vec<VirtualResolution>>,
     },
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualResolution {
+    #[n(0)]
+    pub width: u16,
+    #[n(1)]
+    pub height: u16,
 }
 
 open_enum! {
@@ -679,6 +689,9 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// Select a desktop resolution advertised in HostMsg::Privacy.
+    #[n(14)]
+    PrivacyResolution(#[n(0)] VirtualResolution),
 }
 
 impl ControllerMsg {
@@ -695,7 +708,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::PrivacyResolution(_) => SessionLane::Control,
         }
     }
 }
@@ -1181,11 +1195,12 @@ mod tests {
         let privacy = HostMsg::Privacy {
             state: PrivacyState::Unknown(42),
             detail: Some("x".into()),
+            modes: None,
         };
         let back: HostMsg = minicbor::decode(&minicbor::to_vec(&privacy).unwrap()).unwrap();
         assert!(matches!(
             back,
-            HostMsg::Privacy { state: PrivacyState::Unknown(42), detail: Some(ref d) } if d == "x"
+            HostMsg::Privacy { state: PrivacyState::Unknown(42), detail: Some(ref d), .. } if d == "x"
         ));
         assert_eq!(back.lane(), SessionLane::Control);
         let on = ControllerMsg::Privacy { on: true };

@@ -27,6 +27,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 控制端会话的直连任务要的东西
 pub(crate) struct Session {
     pub endpoint: Endpoint,
+    #[cfg(target_os = "android")]
+    pub usb: Option<crate::net::AndroidUsb>,
     pub session_id: u64,
     /// 服务器看到的本机地址（`SessionGrant::observed`）
     pub observed: SocketAddr,
@@ -44,6 +46,8 @@ pub(crate) struct Session {
 pub(crate) async fn run(s: Session) {
     let Session {
         endpoint,
+        #[cfg(target_os = "android")]
+        usb,
         session_id,
         observed,
         paths,
@@ -75,6 +79,13 @@ pub(crate) async fn run(s: Session) {
             cert: cert.fingerprint,
         });
         let addrs = usable(&offer.addrs, &endpoint);
+        #[cfg(target_os = "android")]
+        let addrs = if let Some(usb) = usb {
+            // The endpoint is bound to the USB link. Only dial candidates on that link.
+            addrs.into_iter().filter(|addr| usb.contains(*addr)).collect()
+        } else {
+            addrs
+        };
         let conn = tokio::select! {
             c = connect(&endpoint, &cert, offer.cert, &addrs) => c,
             // 被控端已经开始下一轮了

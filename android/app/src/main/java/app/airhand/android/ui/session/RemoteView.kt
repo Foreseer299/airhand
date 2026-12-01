@@ -100,7 +100,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     val gestures = Gestures(object : Gestures.Out {
         override fun toRemote(x: Float, y: Float): Pair<Float, Float>? {
             if (content.width() <= 0f || content.height() <= 0f) return null
-            return ((x - content.left) / content.width()).coerceIn(0f, 1f) to ((y - content.top) / content.height()).coerceIn(0f, 1f)
+            return remoteCoordinate(x, content.left, content.width()) to remoteCoordinate(y, content.top, content.height())
         }
 
         override fun contentSize() = content.width() to content.height()
@@ -227,6 +227,15 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             fit()
         }
 
+    var videoAtTop = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (content.width() <= 0f || content.height() <= 0f) return
+            clamp()
+            apply()
+        }
+
     /** 画面恢复为没有放大时的样子（按 [scaleMode]） */
     fun fit() {
         if (videoW == 0 || videoH == 0 || width == 0 || height == 0) return
@@ -349,7 +358,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             if (content.right < w) content.offset(w - content.right, 0f)
         }
         if (content.height() <= vh) {
-            content.offsetTo(content.left, (vh - content.height()) / 2)
+            content.offsetTo(content.left, videoTop(vh, content.height(), videoAtTop && scaleMode == ScaleMode.FIT))
         } else {
             if (content.top > 0) content.offset(0f, -content.top)
             if (content.bottom < vh) content.offset(0f, vh - content.bottom)
@@ -787,8 +796,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             return
         }
         if (content.width() <= 0f || content.height() <= 0f) return
-        val nx = ((e.x - content.left) / content.width()).coerceIn(0f, 1f)
-        val ny = ((e.y - content.top) / content.height()).coerceIn(0f, 1f)
+        val nx = remoteCoordinate(e.x, content.left, content.width())
+        val ny = remoteCoordinate(e.y, content.top, content.height())
         gestures.setCursor(nx, ny)
         overlay.invalidate()
         host.onInput(listOf(Input.move(nx, ny)), false)

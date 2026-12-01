@@ -366,6 +366,7 @@ impl Desktop {
         self.out.send(&HostMsg::Privacy {
             state: p.state,
             detail: p.detail.clone(),
+            modes: p.modes.clone(),
         })?;
         self.privacy_sent = Some(p);
         Ok(())
@@ -674,6 +675,12 @@ impl Platform for Desktop {
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
+            }
+            Request::PrivacyResolution(resolution) => {
+                #[cfg(windows)]
+                self.screens.set_privacy_resolution(resolution);
+                #[cfg(not(windows))]
+                let _ = resolution;
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;

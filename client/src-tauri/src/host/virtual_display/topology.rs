@@ -21,7 +21,7 @@ use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID, POINTL};
 use windows::Win32::Graphics::Gdi::{
     CDS_TYPE, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL,
     DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID, DM_DISPLAYFREQUENCY,
-    DM_PELSHEIGHT, DM_PELSWIDTH,
+    DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_DISPLAY_SETTINGS_MODE, EnumDisplaySettingsW,
 };
 use windows::core::HSTRING;
 
@@ -136,6 +136,20 @@ impl Displays {
 
     /// 这条路径的输出接着虚拟显示器：显卡就是 Airhand 建的设备，或者显示器挂在它下面（见模块说明）
     fn is_virtual(&mut self, p: &DISPLAYCONFIG_PATH_INFO) -> bool {
+        use windows::Win32::Devices::Display::{
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+        };
+        if matches!(
+            p.targetInfo.outputTechnology,
+            DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS
+                | DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED
+        ) {
+            return false;
+        }
         let adapter = p.targetInfo.adapterId;
         let dedicated = *self.adapters.entry(luid_key(adapter)).or_insert_with(|| {
             let ours = INSTANCE.replace('\\', "#");
@@ -358,7 +372,7 @@ pub(super) fn isolate() -> Result<()> {
         )
     };
     if r == 0 {
-        return Ok(());
+        return confirm_isolated();
     }
     // 退一步：只给路径（哪些显示器在桌面上），模式由 Windows 按它记着的或者首选的定
     for q in &mut chosen {
@@ -373,6 +387,16 @@ pub(super) fn isolate() -> Result<()> {
         )
     };
     ensure!(again == 0, "SetDisplayConfig failed ({r}, then {again})");
+    confirm_isolated()
+}
+
+fn confirm_isolated() -> Result<()> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
+    let mut displays = Displays::new();
+    ensure!(
+        !cfg.paths.is_empty() && cfg.paths.iter().all(|p| displays.is_virtual(p)),
+        "privacy topology still has a local display path or no virtual display"
+    );
     Ok(())
 }
 
@@ -438,6 +462,31 @@ pub(super) fn describe() -> String {
 /// 桌面上的第一个虚拟显示器的名字，和 `DisplayInfo::name` 一样（`DISPLAY19`，没有前面的 `\\.\`）
 pub(super) fn virtual_name() -> Option<String> {
     virtual_source().map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
+}
+
+pub(super) fn supported_privacy_modes() -> Vec<airhand_proto::session::VirtualResolution> {
+    use airhand_proto::session::VirtualResolution;
+
+    let Some((name, ..)) = virtual_source() else {
+        return Vec::new();
+    };
+    let name = HSTRING::from(name);
+    let mut supported = HashSet::new();
+    for index in 0.. {
+        let mut dm = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if !unsafe { EnumDisplaySettingsW(&name, ENUM_DISPLAY_SETTINGS_MODE(index), &mut dm) }.as_bool() {
+            break;
+        }
+        supported.insert((dm.dmPelsWidth, dm.dmPelsHeight));
+    }
+    [(1920, 1280), (2400, 1600), (2880, 1920), (1920, 1080), (2560, 1440), (1920, 1200), (2560, 1600)]
+        .into_iter()
+        .filter(|mode| supported.contains(mode))
+        .map(|(width, height)| VirtualResolution { width: width as u16, height: height as u16 })
+        .collect()
 }
 
 /// 桌面上的虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它

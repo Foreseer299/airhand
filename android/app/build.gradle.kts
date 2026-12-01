@@ -55,6 +55,14 @@ val rustAbis = (setting("airhand.abis", "AIRHAND_ABIS") ?: "arm64-v8a,armeabi-v7
 
 // 发布版签名：设置了 AIRHAND_KEYSTORE 就用它，否则用调试签名（这样构建出来的 APK 也能直接安装）
 val keystore = setting("airhand.keystore", "AIRHAND_KEYSTORE")?.let { file(it) }
+val customBuild = providers.gradleProperty("airhand.custom").map(String::toBoolean).orElse(false).get()
+if (customBuild) {
+    require(keystore?.isFile == true &&
+        !setting("airhand.keystorePassword", "AIRHAND_KEYSTORE_PASSWORD").isNullOrBlank() &&
+        !setting("airhand.keyAlias", "AIRHAND_KEY_ALIAS").isNullOrBlank()) {
+        "Custom builds require the persistent Airhand signing key"
+    }
+}
 
 android {
     namespace = "app.airhand.android"
@@ -93,7 +101,8 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         debug {
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (customBuild) ".custom" else ".debug"
+            if (customBuild) signingConfig = signingConfigs.getByName("release")
         }
     }
 

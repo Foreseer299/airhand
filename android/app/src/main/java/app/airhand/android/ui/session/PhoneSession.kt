@@ -107,6 +107,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
+import app.airhand.android.core.MediaTransport
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
@@ -574,7 +575,13 @@ private fun StatsHud(session: RemoteSession) {
     val none = "--"
     val (w, h) = video ?: st?.takeIf { it.width > 0 }?.let { it.width to it.height } ?: (0 to 0)
     // 走的路：收到画面之后才知道
-    val link = st?.takeIf { w > 0 }?.let { stringResource(if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed) } ?: none
+    val link = st?.takeIf { w > 0 }?.let {
+        stringResource(when (it.transport) {
+            MediaTransport.USB -> if (it.direct) R.string.hud_usb_direct else R.string.hud_usb_relay
+            MediaTransport.WIFI -> if (it.direct) R.string.hud_wifi_direct else R.string.hud_wifi_relay
+            null -> if (it.direct) R.string.hud_path_direct else R.string.hud_path_relayed
+        })
+    } ?: none
     val codec = (dec?.codec ?: encoder?.codec)?.label ?: none
     val fps = st?.let { "%.1f fps".format(Locale.US, it.fps) } ?: none
     val resolution = if (w > 0) "$w×$h" else none
@@ -970,6 +977,7 @@ private fun Quality(session: RemoteSession) {
 }
 
 /** 分类 1：视频与画面（状态浮窗、自动旋转、适应屏幕、画质/编码、多屏切换、防窥模式） */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VideoCategoryPage(
     session: RemoteSession,
@@ -981,6 +989,8 @@ private fun VideoCategoryPage(
 ) {
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val modes by session.privacyModes.collectAsState()
+    val privacyDetail by session.privacyDetail.collectAsState()
 
     ToggleRow(
         title = stringResource(R.string.show_stats),
@@ -999,6 +1009,19 @@ private fun VideoCategoryPage(
         }
     }
 
+    MenuSection(stringResource(R.string.video_position))
+    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !settings.videoAtTop,
+            onClick = { onUpdate { it.copy(videoAtTop = false) } },
+            label = { Text(stringResource(R.string.video_position_center)) },
+        )
+        FilterChip(
+            selected = settings.videoAtTop,
+            onClick = { onUpdate { it.copy(videoAtTop = true) } },
+            label = { Text(stringResource(R.string.video_position_top)) },
+        )
+    }
     MenuSection(stringResource(R.string.menu_quality))
     Quality(session)
 
@@ -1010,6 +1033,22 @@ private fun VideoCategoryPage(
     if (privacy != null) {
         MenuSection(stringResource(R.string.privacy_toggle))
         Privacy(session, os)
+        if (privacy == PrivacyState.ON && modes.isNotEmpty()) {
+            MenuSection(stringResource(R.string.privacy_resolution))
+            val display = displays.singleOrNull()
+            FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                modes.forEach { (width, height) ->
+                    FilterChip(
+                        selected = display?.let { it.width == width && it.height == height } == true,
+                        onClick = { session.setPrivacyResolution(width, height) },
+                        label = { Text("$width×$height") },
+                    )
+                }
+            }
+            privacyDetail?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
+            }
+        }
     }
 }
 

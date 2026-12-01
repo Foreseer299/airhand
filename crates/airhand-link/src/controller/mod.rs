@@ -227,6 +227,10 @@ pub enum Command {
         sid: u32,
         text: String,
     },
+    PrivacyResolution {
+        sid: u32,
+        resolution: airhand_proto::session::VirtualResolution,
+    },
     /// 打开 / 关闭剪贴板同步（桌面版：由本服务同步这台电脑的剪贴板）
     ClipboardSync {
         sid: u32,
@@ -262,6 +266,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
+            | Command::PrivacyResolution { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -511,6 +516,8 @@ impl ControllerService {
         let answer = tx.clone();
         let direct = direct::controller::run(direct::controller::Session {
             endpoint: live.endpoint.clone(),
+            #[cfg(target_os = "android")]
+            usb: self.inner.cfg.android_usb,
             session_id: grant.session_id,
             observed: grant.observed,
             paths: link.paths.clone(),
@@ -617,6 +624,7 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
+            Command::PrivacyResolution { sid, resolution } => (sid, ControllerMsg::PrivacyResolution(resolution)),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

@@ -120,11 +120,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             autoRotate = app.settings.value.autoRotate
+            view.videoAtTop = app.settings.value.videoAtTop
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
             applyOrientation()
             lifecycleScope.launch {
                 app.settings.flow.collect { st ->
+                    view.videoAtTop = st.videoAtTop
                     if (autoRotate != st.autoRotate) {
                         autoRotate = st.autoRotate
                         manualLandscape = null

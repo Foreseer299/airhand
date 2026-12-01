@@ -433,7 +433,7 @@ async fn e2e_roundtrip() {
                 rep.mic = Some(state);
             }
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
-            HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
+            HostMsg::Privacy { state, detail, .. } => println!("防窥模式: {state:?} {detail:?}"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {

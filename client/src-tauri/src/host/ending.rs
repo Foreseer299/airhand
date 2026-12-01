@@ -248,7 +248,22 @@ fn run(action: Action) {
             run(action);
         }),
         Action::End => spawn(|| {
+            let has_ended = {
+                let s = state();
+                s.live.is_empty() && !s.waiting && !s.stopping
+            };
+            if !has_ended {
+                return;
+            }
             info!("the remote control ended");
+            #[cfg(windows)]
+            if lock_on_end() && !cfg!(test) {
+                if imp::lock() {
+                    virtual_display::restore_and_turn_off_display();
+                }
+                return;
+            }
+            #[cfg(not(windows))]
             lock();
             virtual_display::release_privacy();
         }),
@@ -291,6 +306,14 @@ fn lock() {
     imp::lock();
 }
 
+#[cfg(windows)]
+pub(super) fn turn_off_display() {
+    let s = state();
+    if s.live.is_empty() && !s.waiting && !s.stopping && lock_on_end() {
+        imp::turn_off_display();
+    }
+}
+
 /// 被控端要停下来了（在 `virtual_display::shutdown` 之前调用）：还有远程控制的话锁屏（见模块说明）
 pub fn shutdown() {
     if state().stop() {
@@ -303,26 +326,74 @@ pub fn shutdown() {
 mod imp {
     use std::time::{Duration, Instant};
 
-    use tracing::info;
+    use tracing::{info, warn};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTSINFOEXW, WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx,
+        WTS_SESSIONSTATE_LOCK,
+    };
     use windows::Win32::System::Shutdown::LockWorkStation;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SYSCOMMAND,
+    };
+    use windows::core::PWSTR;
 
     /// 锁屏之后最多等锁屏界面这么久（再退出防窥）
     const SHOWN: Duration = Duration::from_secs(2);
 
-    pub fn lock() {
-        // 没人登录（登录界面）、已经锁着时会失败：本来就看不到桌面
-        if let Err(e) = unsafe { LockWorkStation() } {
-            info!("can't lock the screen: {e}");
-            return;
+    pub fn lock() -> bool {
+        if session_locked() {
+            return true;
         }
-        // 它只是发起锁屏（异步的）：等输入桌面换成安全桌面
+        if let Err(e) = unsafe { LockWorkStation() } {
+            warn!("can't lock the screen: {e}");
+            return session_locked();
+        }
         let deadline = Instant::now() + SHOWN;
-        while !crate::host::desktop::input_is_secure() {
+        while !session_locked() {
             if Instant::now() >= deadline {
-                info!("the lock screen didn't show up in time");
-                return;
+                warn!("the console session did not confirm locking");
+                return false;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        info!("the console session is locked");
+        true
+    }
+
+    fn session_locked() -> bool {
+        let mut buffer = PWSTR::null();
+        let mut size = 0;
+        unsafe {
+            if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut size).is_err() {
+                return false;
+            }
+            let locked = size as usize >= size_of::<WTSINFOEXW>() && {
+                let info = &*buffer.0.cast::<WTSINFOEXW>();
+                info.Level == 1 && info.Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32
+            };
+            WTSFreeMemory(buffer.0.cast());
+            locked
+        }
+    }
+
+    pub fn turn_off_display() {
+        if !session_locked() {
+            return;
+        }
+        // The SYSTEM agent runs in the console session, and Winlogon owns the input desktop.
+        if !crate::host::desktop::follow() {
+            warn!("can't switch to the lock screen desktop to turn off the display");
+            return;
+        }
+        let sent = unsafe {
+            SendMessageTimeoutW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize),
+                LPARAM(2), SMTO_ABORTIFHUNG, 100, None)
+        };
+        if sent.0 != 0 {
+            info!("requested display power off after locking and restoring the topology");
+        } else {
+            warn!("the display power off broadcast failed or timed out");
         }
     }
 }

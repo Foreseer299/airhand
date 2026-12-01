@@ -122,6 +122,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val scope = rememberCoroutineScope()
     val s by app.settings.flow.collectAsState()
     val server by app.controller.server.collectAsState()
+    val route by app.controller.route.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val host by HostState.flow.collectAsState()
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
@@ -176,7 +177,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             CategoryRow(
                 Icons.Outlined.Dns,
                 stringResource(R.string.cat_network_device),
-                "${s.server} · ${Messages.server(ctx, server)}",
+                "${route ?: s.server} · ${Messages.server(ctx, server)}",
             ) { category = SettingsCategory.NETWORK_DEVICE }
             // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
             CategoryRow(
@@ -280,7 +281,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         },
                     ) { dialog = "fingerprint" }
                     Text(
-                        Messages.server(ctx, server),
+                        listOfNotNull(route, Messages.server(ctx, server)).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),

@@ -69,11 +69,13 @@ jobs:
       - name: Build debug-signed APK
         working-directory: android
         run: ./gradlew assembleDebug -Pairhand.abis=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process
-      - name: Verify APK signature
+      - name: Verify and collect APK
         run: |
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify android/app/build/outputs/apk/debug/app-debug.apk
+          apk=(android/app/build/outputs/apk/debug/*.apk)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "${apk[0]}"
+          cp "${apk[0]}" "$RUNNER_TEMP/app-debug.apk"
       - uses: actions/upload-artifact@v7
         with:
           name: airhand-android-arm64
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ runner.temp }}/app-debug.apk
           if-no-files-found: error

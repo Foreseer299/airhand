@@ -1,5 +1,6 @@
 package app.airhand.android.controller
 
+import android.net.ConnectivityManager
 import android.os.Build
 import android.util.Log
 import java.io.IOException
@@ -9,20 +10,26 @@ import java.net.SocketException
 import java.util.concurrent.TimeUnit
 
 /** USB 共享是点对点链路。只读 USB 接口的 IPv4 邻居，连接前还要用已知指纹验证中转服务器。 */
-internal class UsbRelay {
-    data class Link(val name: String, val index: Int, val addresses: List<String>)
+internal class UsbRelay(private val connectivity: ConnectivityManager) {
+    data class Link(val name: String, val index: Int, val addresses: List<String>, val networkHandle: Long?)
     data class Peer(val link: Link, val address: String)
 
     private var needsRoot = false
 
+    @Suppress("DEPRECATION") // Poll the network handles together with the USB interface snapshot.
     fun links(): List<Link> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return emptyList()
         return try {
-            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty().mapNotNull { network ->
-                if (!network.name.matches(USB_INTERFACE) || !network.isUp) return@mapNotNull null
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { it.name.matches(USB_INTERFACE) && it.isUp }
+            if (interfaces.isEmpty()) return emptyList()
+            val handles = connectivity.allNetworks.mapNotNull { network ->
+                connectivity.getLinkProperties(network)?.interfaceName?.let { it to network.networkHandle }
+            }.toMap()
+            interfaces.mapNotNull { network ->
                 val addresses = network.inetAddresses.toList().filterIsInstance<Inet4Address>()
                     .mapNotNull { it.hostAddress }.sorted()
-                Link(network.name, network.index, addresses).takeIf { addresses.isNotEmpty() }
+                Link(network.name, network.index, addresses, handles[network.name]).takeIf { addresses.isNotEmpty() }
             }
         } catch (e: SocketException) {
             Log.d(TAG, "Cannot read USB network interfaces", e)

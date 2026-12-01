@@ -105,7 +105,10 @@ impl Punch {
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
 /// 绑定一个给 quinn 用、也能打洞的 UDP socket：双栈的；开不了双栈时按 `peer`（要连的服务器）的地址族开
-pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
+pub(crate) fn bind(
+    peer: SocketAddr,
+    #[cfg(target_os = "android")] android_network: Option<u64>,
+) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
     let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
@@ -116,6 +119,20 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
         };
         crate::udp::bind(any, false)
     })?;
+    #[cfg(target_os = "android")]
+    if let Some(network) = android_network {
+        use std::os::fd::AsRawFd;
+
+        #[link(name = "android")]
+        unsafe extern "C" {
+            fn android_setsocknetwork(network: u64, fd: std::ffi::c_int) -> std::ffi::c_int;
+        }
+
+        // This is the NDK equivalent of Network.bindSocket. The socket is still unconnected.
+        if unsafe { android_setsocknetwork(network, socket.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
         #[cfg(feature = "test-hooks")]

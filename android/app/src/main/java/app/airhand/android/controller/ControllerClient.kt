@@ -1,5 +1,7 @@
 package app.airhand.android.controller
 
+import android.content.Context
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -23,7 +25,8 @@ import kotlin.concurrent.thread
  * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
  */
-class ControllerClient(private val settings: SettingsStore) {
+class ControllerClient(context: Context, private val settings: SettingsStore) {
+    private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val lock = Any()
 
     @Volatile
@@ -91,7 +94,7 @@ class ControllerClient(private val settings: SettingsStore) {
         task.start()
     }
 
-    private fun open(s: Settings, address: String, fingerprint: String): Long {
+    private fun open(s: Settings, address: String, fingerprint: String, networkHandle: Long? = null): Long {
         val cfg = JSONObject()
             .put("server", address)
             .put("fingerprint", fingerprint)
@@ -100,6 +103,7 @@ class ControllerClient(private val settings: SettingsStore) {
             .put("os", osName())
             // 本机的端到端加密身份：配对过的电脑靠它认出本机
             .put("identity", settings.identity())
+        if (networkHandle != null) cfg.put("androidNetwork", networkHandle)
         return Native.ctlStart(cfg.toString())
     }
 
@@ -122,7 +126,7 @@ class ControllerClient(private val settings: SettingsStore) {
         val owner = Thread.currentThread()
         val wifi = s.server.trim()
         val port = wifi.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 1..65535 }
-        val usb = UsbRelay()
+        val usb = UsbRelay(connectivity)
         var currentUsb: UsbRelay.Peer? = null
         var lastUsb: UsbRelay.Peer? = null
         var links = emptyList<UsbRelay.Link>()
@@ -168,7 +172,8 @@ class ControllerClient(private val settings: SettingsStore) {
                             retryAt[peer] = now + USB_RETRY_MS
                             probe = try {
                                 Log.d(TAG, "Probing USB relay ${peer.address} on ${peer.link.name}")
-                                UsbProbe(peer, open(s, peer.address, pin), SystemClock.elapsedRealtime() + USB_CONNECT_MS)
+                                val candidate = open(s, peer.address, pin, peer.link.networkHandle)
+                                UsbProbe(peer, candidate, SystemClock.elapsedRealtime() + USB_CONNECT_MS)
                             } catch (e: IllegalArgumentException) {
                                 Log.w(TAG, "Cannot probe USB relay ${peer.address}: ${e.message}")
                                 null

@@ -64,7 +64,7 @@ class AirhandApp : Application() {
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
         games = GameStore(this)
-        controller = ControllerClient(settings)
+        controller = ControllerClient(this, settings)
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
 

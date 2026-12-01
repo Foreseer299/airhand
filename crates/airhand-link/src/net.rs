@@ -54,6 +54,9 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
+    /// Android 本地网络的句柄。仅对显式选择的 USB 中转连接设置。
+    #[cfg(target_os = "android")]
+    pub android_network: Option<u64>,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -126,6 +129,8 @@ impl LinkConfig {
             trust,
             name: name.into(),
             os: os.into(),
+            #[cfg(target_os = "android")]
+            android_network: None,
         })
     }
 
@@ -311,10 +316,15 @@ async fn attempt(
     sni: Arc<str>,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
+    #[cfg(target_os = "android")] android_network: Option<u64>,
 ) -> Result<Attempt> {
     let seen = Arc::new(Seen::default());
-    let (socket, punch, runtime) =
-        crate::direct::bind(addr).context("can't create a UDP socket")?;
+    let (socket, punch, runtime) = crate::direct::bind(
+        addr,
+        #[cfg(target_os = "android")]
+        android_network,
+    )
+    .context("can't create a UDP socket")?;
     let mut endpoint =
         Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, socket, runtime)
             .context("can't create a QUIC endpoint")?;
@@ -340,6 +350,7 @@ async fn connect_any(
     sni: String,
     expected: Option<[u8; 32]>,
     mismatch: Arc<AtomicBool>,
+    #[cfg(target_os = "android")] android_network: Option<u64>,
 ) -> Result<Attempt> {
     const STAGGER: Duration = Duration::from_millis(250);
     type Attempts = JoinSet<Result<Attempt>>;
@@ -348,7 +359,14 @@ async fn connect_any(
     let mut tasks: Attempts = JoinSet::new();
     let mut last_err: Option<anyhow::Error> = None;
     let spawn = |tasks: &mut Attempts, addr: SocketAddr| {
-        tasks.spawn(attempt(addr, sni.clone(), expected, mismatch.clone()));
+        tasks.spawn(attempt(
+            addr,
+            sni.clone(),
+            expected,
+            mismatch.clone(),
+            #[cfg(target_os = "android")]
+            android_network,
+        ));
     };
     if let Some(addr) = next.next() {
         spawn(&mut tasks, addr);
@@ -418,8 +436,16 @@ async fn handshake(
 ) -> Result<Signal> {
     let (addrs, sni) = resolve(&cfg.server).await?;
     let expected = cfg.expected();
-    let (endpoint, punch, conn, fp) =
-        connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
+    let (endpoint, punch, conn, fp) = connect_any(
+        &cfg.server,
+        addrs,
+        sni,
+        expected,
+        mismatch,
+        #[cfg(target_os = "android")]
+        cfg.android_network,
+    )
+    .await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone());
     let mut out = framing::encode(&hello);

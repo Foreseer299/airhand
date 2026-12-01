@@ -31,6 +31,9 @@ use crate::session_queue::SessionQueue;
 #[serde(rename_all = "camelCase")]
 pub struct LinkSettings {
     pub server: String,
+    #[cfg(target_os = "android")]
+    #[serde(default)]
+    pub android_network: Option<u64>,
     /// 设置里填的证书指纹；空字符串表示第一次连上时记下（见 `airhand_link::net`）
     #[serde(default)]
     pub fingerprint: String,
@@ -103,13 +106,19 @@ impl LinkSettings {
             Some((server, fp)) => MemoryTrust::with(server, Some(fp)),
             None => MemoryTrust::default(),
         };
-        Ok(LinkConfig::new(
+        let link = LinkConfig::new(
             self.server.trim(),
             &self.fingerprint,
             self.name.clone(),
             self.os.clone(),
         )?
-        .with_store(Arc::new(EventTrust { mem, events })))
+        .with_store(Arc::new(EventTrust { mem, events }));
+        #[cfg(target_os = "android")]
+        let link = LinkConfig {
+            android_network: self.android_network,
+            ..link
+        };
+        Ok(link)
     }
 }
 

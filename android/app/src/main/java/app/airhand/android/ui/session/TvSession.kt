@@ -105,7 +105,6 @@ fun TvSession(session: RemoteSession, view: RemoteView, onExit: () -> Unit) {
     var toast by remember { mutableStateOf<String?>(null) }
     val root = remember { FocusRequester() }
 
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
     LaunchedEffect(settings.tvScale) { view.scaleMode = settings.tvScale }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {

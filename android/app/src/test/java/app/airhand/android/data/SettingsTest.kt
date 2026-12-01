@@ -51,9 +51,14 @@ class SettingsTest {
         assertFalse(def.doubleTapKeyboard)
         val parsedEmpty = Settings.parse(JSONObject())
         assertFalse(parsedEmpty.showStats)
+        assertFalse(parsedEmpty.statsAtBottom)
+        assertTrue(parsedEmpty.pauseVpn)
+        assertFalse(parsedEmpty.restoreUsbTether)
+        assertTrue(parsedEmpty.diagnosticLogs)
         assertTrue(parsedEmpty.autoRotate)
         assertFalse(parsedEmpty.doubleTapKeyboard)
-        val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
+        val custom = Settings(showStats = true, statsAtBottom = true, videoAtTop = true, pauseVpn = false,
+            restoreUsbTether = true, diagnosticLogs = false, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
 }

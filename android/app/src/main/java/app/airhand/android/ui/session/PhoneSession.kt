@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,6 +94,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -155,7 +161,7 @@ private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_K
  * 放不下（横屏、对方是竖着的手机）就跟着光标挪，光标所在的地方一直在键盘上面（[RemoteView.setKeyboardInset]）。
  * 控制手机时底部有返回 / 主页 / 最近任务三个键。第一次使用某种操作方式时先说明手势。
  * 控制电脑时可以在画面上叠一层游戏按键（菜单 → 屏幕按键，见 [GameControls]），编辑方案时盖上 [GameEditOverlay]。
- * 设置里打开状态信息时显示 [StatsHud]，画面靠顶且底部黑边够高时放在黑边内。
+ * 状态信息独立于视频，固定在用户选择的窗口边缘。
  * 横屏还是竖屏：默认跟着手机的方向，设置里关掉自动旋转则跟着对方画面走，菜单里都可以换
  * （[landscape] 是现在的方向，[onRotate] 换到另一个方向，见 [SessionActivity]）。
  */
@@ -210,7 +216,6 @@ fun PhoneSession(
     val displays by session.displays.collectAsState()
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
     LaunchedEffect(cursor) { view.setCursor(cursor) }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
     LaunchedEffect(settings.localCursor) { view.localCursor = settings.localCursor }
@@ -250,7 +255,9 @@ fun PhoneSession(
     val imeInsetPx = if (imeVisible) with(density) { (imeBottom + keysBar).toPx() } else 0f
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged {
+        session.diagnostics.screenSize(it.width, it.height)
+    }) {
         AndroidView(
             factory = { view },
             modifier = Modifier
@@ -275,13 +282,23 @@ fun PhoneSession(
             // 横屏开着键盘时不显示状态信息：本来就没剩多高了
             val showStats = settings.showStats && !covered && !(imeVisible && landscape)
             val safeDrawing = WindowInsets.safeDrawing
+                .union(WindowInsets.statusBarsIgnoringVisibility)
+                .union(WindowInsets.navigationBarsIgnoringVisibility)
+            DisposableEffect(showStats) {
+                onDispose { session.diagnostics.hudRect(null) }
+            }
             Layout(
                 modifier = Modifier
                     .matchParentSize()
                     .windowInsetsPadding(safeDrawing)
-                    .padding(top = 6.dp, start = 12.dp, end = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 content = {
-                    Box { if (showStats) StatsHud(session) }
+                    Box {
+                        if (showStats) StatsHud(session, Modifier.onGloballyPositioned {
+                            val bounds = it.boundsInWindow()
+                            session.diagnostics.hudRect(listOf(bounds.left, bounds.top, bounds.right, bounds.bottom))
+                        })
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -297,19 +314,12 @@ fun PhoneSession(
                 val loose = constraints.copy(minWidth = 0, minHeight = 0)
                 val hudPlaceable = hud.measure(loose)
                 val gap = 6.dp.roundToPx()
-                // RemoteView 已经扣除了远端导航栏，安全区可能再占用一部分黑边。
-                val extraBottomInset = safeDrawing.getBottom(this) - navBar.roundToPx()
-                val letterboxHeight = view.bottomLetterboxHeight - extraBottomInset.coerceAtLeast(0)
-                val bottomOffset = if (showStats && !imeVisible) {
-                    statsHudBottomOffset(letterboxHeight, hudPlaceable.height, gap)
-                } else null
-                val noticesY = if (showStats && bottomOffset == null) {
-                    (hudPlaceable.height + gap).coerceAtMost(loose.maxHeight)
-                } else 0
-                val noticesPlaceable = notices.measure(loose.copy(maxHeight = loose.maxHeight - noticesY))
+                val hudAtBottom = settings.statsAtBottom
+                val reserved = if (showStats) (hudPlaceable.height + gap).coerceAtMost(loose.maxHeight) else 0
+                val noticesY = if (hudAtBottom) 0 else reserved
+                val noticesPlaceable = notices.measure(loose.copy(maxHeight = loose.maxHeight - reserved))
                 layout(constraints.maxWidth, constraints.maxHeight) {
-                    val safeBottom = constraints.maxHeight + extraBottomInset.coerceAtMost(0)
-                    val hudY = if (bottomOffset != null) safeBottom - bottomOffset - hudPlaceable.height else 0
+                    val hudY = if (hudAtBottom) constraints.maxHeight - hudPlaceable.height else 0
                     hudPlaceable.placeRelative((constraints.maxWidth - hudPlaceable.width) / 2, hudY)
                     noticesPlaceable.placeRelative((constraints.maxWidth - noticesPlaceable.width) / 2, noticesY)
                 }
@@ -592,7 +602,7 @@ private fun MenuHandle(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatsHud(session: RemoteSession) {
+private fun StatsHud(session: RemoteSession, modifier: Modifier) {
     val stats by session.stats.collectAsState()
     val encoder by session.encoder.collectAsState()
     val decoder by session.decoderStats.collectAsState()
@@ -622,7 +632,7 @@ private fun StatsHud(session: RemoteSession) {
     val stall = st?.let { "%.1f%%".format(Locale.US, it.stallPct) } ?: none
 
     Box(
-        Modifier
+        modifier
             .widthIn(max = 680.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(Color.Black.copy(alpha = 0.65f))
@@ -1024,6 +1034,8 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
     ) { v -> onUpdate { it.copy(showStats = v) } }
+    MenuSection(stringResource(R.string.hud_position))
+    HudPositionOptions(settings.statsAtBottom) { bottom -> onUpdate { it.copy(statsAtBottom = bottom) } }
     ToggleRow(
         title = stringResource(R.string.auto_rotate),
         desc = stringResource(R.string.auto_rotate_desc),
@@ -1076,6 +1088,22 @@ private fun VideoCategoryPage(
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
             }
         }
+    }
+}
+
+@Composable
+internal fun HudPositionOptions(bottom: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = !bottom,
+            onClick = { onChange(false) },
+            label = { Text(stringResource(R.string.hud_position_top)) },
+        )
+        FilterChip(
+            selected = bottom,
+            onClick = { onChange(true) },
+            label = { Text(stringResource(R.string.hud_position_bottom)) },
+        )
     }
 }
 

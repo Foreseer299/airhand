@@ -1,18 +1,9 @@
 package app.airhand.android.ui.session
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class VideoPositionTest {
-    @Test
-    fun hudFitsOnlyWhenTheBottomLetterboxLeavesRoomForBothMargins() {
-        assertEquals(160, statsHudBottomOffset(400, 80, 12))
-        assertEquals(12, statsHudBottomOffset(104, 80, 12))
-        assertNull(statsHudBottomOffset(103, 80, 12))
-        assertNull(statsHudBottomOffset(0, 80, 12))
-    }
-
     @Test
     fun y900MapsTouchAndMouseAgainstVideoInBothPositions() {
         val viewHeight = 2560f

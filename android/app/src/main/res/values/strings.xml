@@ -566,4 +566,13 @@
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>
+    <string name="hud_position">Statistics position</string>
+    <string name="hud_position_top">Top</string>
+    <string name="hud_position_bottom">Bottom</string>
+    <string name="pause_vpn">Pause VPN while streaming (root)</string>
+    <string name="pause_vpn_desc">Temporarily pauses Karing on the Lenovo Y900 and restores its previous VPN configuration on disconnect.</string>
+    <string name="restore_usb_tether">Restore USB tethering when plugged in (root)</string>
+    <string name="restore_usb_tether_desc">USB briefly reconnects when tethering starts. If USB debugging is on, automatic recovery requires an active wireless ADB connection.</string>
+    <string name="diagnostic_logs">Diagnostic logs</string>
+    <string name="diagnostic_logs_desc">Writes session measurements and events to the app’s external files directory.</string>
 </resources>

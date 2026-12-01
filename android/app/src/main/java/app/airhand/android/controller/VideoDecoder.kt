@@ -57,6 +57,7 @@ class VideoDecoder(
     private val onError: (String) -> Unit = {},
     private val onTooLarge: (Codec, Int, Int) -> Unit = { _, _, _ -> },
     private val onStats: (DecoderStats?) -> Unit = {},
+    private val onVideoSize: (Pair<Int, Int>) -> Unit,
 ) {
     private val thread = HandlerThread("airhand-decode").apply { start() }
     private val handler = Handler(thread.looper)
@@ -299,6 +300,8 @@ class VideoDecoder(
     }
 
     private inner class Callback(private val mc: MediaCodec) : MediaCodec.Callback() {
+        private var outputSize: Pair<Int, Int>? = null
+        private var publishedSize: Pair<Int, Int>? = null
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
             if (codec !== this@VideoDecoder.codec) return
             freeInputs.addLast(index)
@@ -322,6 +325,13 @@ class VideoDecoder(
                 val render = info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
                 if (render && sync.enabled) codec.releaseOutputBuffer(index, sync.renderTimeNs(info.presentationTimeUs, now))
                 else codec.releaseOutputBuffer(index, render)
+                if (render) {
+                    val size = outputSize ?: config?.let { it.second to it.third }
+                    if (size != null && size != publishedSize) {
+                        publishedSize = size
+                        onVideoSize(size)
+                    }
+                }
                 feed()
             } catch (e: Exception) {
                 Log.w(TAG, "releaseOutputBuffer: $e")
@@ -335,8 +345,18 @@ class VideoDecoder(
             fail("decoder error ${e.diagnosticInfo}")
         }
 
-        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {}
+        override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+            if (codec !== this@VideoDecoder.codec) return
+            val w = format.getInteger(MediaFormat.KEY_WIDTH)
+            val h = format.getInteger(MediaFormat.KEY_HEIGHT)
+            val cropW = format.visibleExtent("crop-left", "crop-right", w)
+            val cropH = format.visibleExtent("crop-top", "crop-bottom", h)
+            outputSize = cropW to cropH
+        }
     }
+
+    private fun MediaFormat.visibleExtent(start: String, end: String, full: Int): Int =
+        if (containsKey(start) && containsKey(end)) getInteger(end) - getInteger(start) + 1 else full
 
     companion object {
         private const val TAG = "airhand"

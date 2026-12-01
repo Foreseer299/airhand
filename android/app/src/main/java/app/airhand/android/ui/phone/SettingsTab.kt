@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
+import app.airhand.android.ui.session.HudPositionOptions
 import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.core.Code
@@ -219,6 +220,10 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     Toggle(Icons.Outlined.Speed, stringResource(R.string.show_stats), stringResource(R.string.show_stats_desc), s.showStats) { v ->
                         app.updateSettings { it.copy(showStats = v) }
                     }
+                    SectionTitle(stringResource(R.string.hud_position))
+                    HudPositionOptions(s.statsAtBottom) { bottom ->
+                        app.updateSettings { it.copy(statsAtBottom = bottom) }
+                    }
                     Toggle(Icons.Outlined.StayCurrentLandscape, stringResource(R.string.auto_rotate), stringResource(R.string.auto_rotate_desc), s.autoRotate) { v ->
                         app.updateSettings { it.copy(autoRotate = v) }
                     }
@@ -268,6 +273,12 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     )
                 }
                 SettingsCategory.NETWORK_DEVICE -> {
+                    Toggle(Icons.Outlined.VerifiedUser, stringResource(R.string.pause_vpn), stringResource(R.string.pause_vpn_desc), s.pauseVpn) { v ->
+                        app.updateSettings { it.copy(pauseVpn = v) }
+                    }
+                    Toggle(Icons.Outlined.VerifiedUser, stringResource(R.string.restore_usb_tether), stringResource(R.string.restore_usb_tether_desc), s.restoreUsbTether) { v ->
+                        app.updateSettings { it.copy(restoreUsbTether = v) }
+                    }
                     SectionTitle(stringResource(R.string.settings_server))
                     Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
                     val learned = s.learnedFp
@@ -304,6 +315,9 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     ) { dialog = "forgetPaired" }
                 }
                 SettingsCategory.ABOUT -> {
+                    Toggle(Icons.Outlined.BugReport, stringResource(R.string.diagnostic_logs), stringResource(R.string.diagnostic_logs_desc), s.diagnosticLogs) { v ->
+                        app.updateSettings { it.copy(diagnosticLogs = v) }
+                    }
                     SectionTitle(stringResource(R.string.settings_data))
                     Item(
                         Icons.Outlined.DeleteSweep,

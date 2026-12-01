@@ -28,9 +28,6 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -63,6 +60,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     interface Host {
         fun onSurface(surface: Surface?)
+        fun onVideoRect(rect: List<Float>?) {}
 
         /** 画面放大了 / 缩回去了：整个画面现在显示多大（本机像素），用来向对方要更清楚的画面 */
         fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
@@ -80,10 +78,6 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private var videoH = 0
     private val content = RectF()
     private val density = resources.displayMetrics.density
-
-    /** Height below the rendered video, within this view, when top alignment is enabled. */
-    internal var bottomLetterboxHeight by mutableIntStateOf(0)
-        private set
 
     /** 只看画面（电视）：不处理触摸、不发送输入 */
     var interactive = true
@@ -196,11 +190,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     // ───────────────────────────── 画面 ─────────────────────────────
 
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+        applyTransform()
         surface = Surface(st)
         host.onSurface(surface)
     }
 
-    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {}
+    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = applyTransform()
 
     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
         host.onSurface(null)
@@ -220,6 +215,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         val cy = if (keep) (height / 2f - content.top) / content.height() else 0f
         videoW = w
         videoH = h
+        if (w == 0 || h == 0) {
+            content.setEmpty()
+            rel = 1f
+            host.onVideoRect(null)
+            overlay.invalidate()
+            return
+        }
         if (keep) zoomAround(cx, cy) else fit()
     }
 
@@ -252,8 +254,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             val sx = width.toFloat() / videoW
             val sy = height.toFloat() / videoH
             val s = if (scaleMode == ScaleMode.FILL) max(sx, sy) else min(sx, sy)
-            val w = videoW * s
-            val h = videoH * s
+            val w = if (scaleMode == ScaleMode.FIT) (videoW * s).coerceAtMost(width.toFloat()) else videoW * s
+            val h = if (scaleMode == ScaleMode.FIT) (videoH * s).coerceAtMost(height.toFloat()) else videoH * s
             content.set((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
         }
         rel = 1f
@@ -308,6 +310,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
+        applyTransform()
         updateGameArea()
     }
 
@@ -393,13 +396,21 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun apply() {
         if (width == 0 || height == 0) return
-        val m = Matrix()
-        m.setScale(content.width() / width, content.height() / height)
-        m.postTranslate(content.left, content.top)
-        texture.setTransform(m)
-        bottomLetterboxHeight = if (videoAtTop) (height - ceil(content.bottom).toInt()).coerceAtLeast(0) else 0
+        applyTransform()
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())
+    }
+
+    private fun applyTransform() {
+        if (texture.width == 0 || texture.height == 0 || content.isEmpty) return
+        val m = Matrix()
+        m.setScale(content.width() / texture.width, content.height() / texture.height)
+        m.postTranslate(content.left, content.top)
+        texture.setTransform(m)
+        val origin = IntArray(2)
+        getLocationInWindow(origin)
+        host.onVideoRect(listOf(origin[0] + content.left, origin[1] + content.top,
+            origin[0] + content.right, origin[1] + content.bottom))
     }
 
     // ───────────────────────────── 指针 ─────────────────────────────

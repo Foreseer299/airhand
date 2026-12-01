@@ -559,4 +559,13 @@
     <string name="tv_scale_fit">完整显示</string>
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>
+    <string name="hud_position">统计信息位置</string>
+    <string name="hud_position_top">顶部</string>
+    <string name="hud_position_bottom">底部</string>
+    <string name="pause_vpn">串流时自动暂停 VPN（Root）</string>
+    <string name="pause_vpn_desc">在联想 Y900 上临时暂停 Karing，断开时恢复原来的 VPN 配置。</string>
+    <string name="restore_usb_tether">插线自动恢复 USB 共享（Root）</string>
+    <string name="restore_usb_tether_desc">恢复共享时 USB 会短暂重新连接。开启 USB 调试时，需有正在连接的无线 ADB 才会自动恢复。</string>
+    <string name="diagnostic_logs">诊断日志</string>
+    <string name="diagnostic_logs_desc">将串流测量数据和关键事件写入应用外部文件目录。</string>
 </resources>

@@ -85,6 +85,7 @@ class RemoteSession(
     }
 
     private val client = app.controller
+    internal val diagnostics = SessionDiagnostics(app, this)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _phase = MutableStateFlow<Phase>(Phase.Connecting)
@@ -131,8 +132,10 @@ class RemoteSession(
     val privacyDetail = MutableStateFlow<String?>(null)
     val privacyModes = MutableStateFlow<List<Pair<Int, Int>>>(emptyList())
 
-    fun setPrivacyResolution(width: Int, height: Int) =
+    fun setPrivacyResolution(width: Int, height: Int) {
+        diagnostics.event("resolution_requested", "${width}x$height")
         command { Commands.privacyResolution(it, width, height) }
+    }
 
     /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
     @Volatile
@@ -192,6 +195,12 @@ class RemoteSession(
         isWindowsHost = { hello.value?.platform == OsKind.WINDOWS },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = { decoderStats.value = it },
+        onVideoSize = { size ->
+            if (size != videoSize.value) {
+                videoSize.value = size
+                diagnostics.event("video_size_changed")
+            }
+        },
     )
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
@@ -220,9 +229,13 @@ class RemoteSession(
     }
 
     fun start() {
+        diagnostics.start()
         // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
         scope.launch {
             client.hostOnline.collect { if (it == code) signal() }
+        }
+        scope.launch {
+            client.usbEvents.collect { (event, detail) -> diagnostics.event(event, detail) }
         }
         scope.launch {
             var was: ServerState? = null
@@ -231,7 +244,15 @@ class RemoteSession(
                 was = it
             }
         }
-        thread(name = "airhand-session") { run() }
+        thread(name = "airhand-session") {
+            try {
+                app.rootVpn.withPausedVpn(app.settings.value.pauseVpn, diagnostics::vpnEvent) {
+                    if (!closed) run()
+                }
+            } finally {
+                diagnostics.finish()
+            }
+        }
     }
 
     // ───────────────────────────── 连接 ─────────────────────────────
@@ -282,6 +303,7 @@ class RemoteSession(
                     resetPrivacy()
                     decoder.resetStream()
                     stats.value = null
+                    videoSize.value = null
                     mediaPath = null
                     stopAudio()
                     if (closed) break
@@ -291,6 +313,7 @@ class RemoteSession(
                         break
                     }
                     _phase.value = Phase.Reconnecting(end.first)
+                    diagnostics.event("session_reconnecting", end.first.kind)
                     if (client.connection() == connection) sleep(RETRY_MS)
                     continue
                 }
@@ -388,6 +411,7 @@ class RemoteSession(
         app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
         connectedOnce = true
         _phase.value = Phase.Live
+        diagnostics.event("session_connected")
     }
 
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */
@@ -400,6 +424,7 @@ class RemoteSession(
             val next = client.connection()
             if (next != connection) {
                 Log.i(TAG, "Reconnecting active session on relay change: ${connection.usb?.address ?: "Wi-Fi"} -> ${next.usb?.address ?: "Wi-Fi"}")
+                diagnostics.event("signaling_transport_changed")
                 return Problem("serverLost", "connection restarted") to true
             }
             if (b == null) {
@@ -432,7 +457,6 @@ class RemoteSession(
                     Native.ctlAck(h, sid, Media.seq(b))
                     return
                 }
-                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
                 decoder.submit(
                     VideoPacket(
                         seq = v.seq,
@@ -510,11 +534,12 @@ class RemoteSession(
             }
             "stats" -> {
                 val path = Triple(e.optStringOrNull("peerIp"), e.optStringOrNull("localIp"), e.optBoolean("direct"))
-                if (path != mediaPath) {
+                val changed = path != mediaPath || mediaTransport == null
+                if (changed) {
                     val (peer, local, direct) = path
                     mediaPath = path
                     mediaTransport = peer?.let { client.mediaTransport(connection, it, local) }
-                    if (peer != null) Log.i(TAG, "Video transport $mediaTransport, direct=$direct, peer=$peer, local=$local")
+                    if (peer != null && mediaTransport != null) Log.i(TAG, "Video transport $mediaTransport, direct=$direct, peer=$peer, local=$local")
                 }
                 stats.value = Stats(
                     fps = e.optDouble("fps").toFloat(),
@@ -526,7 +551,10 @@ class RemoteSession(
                     transport = mediaTransport,
                     jitterMs = if (e.isNull("jitterMs")) null else e.optDouble("jitterMs").toFloat(),
                     stallPct = e.optDouble("stallPct").toFloat(),
+                    peerIp = path.first,
+                    localIp = path.second,
                 )
+                if (changed && mediaTransport != null) diagnostics.event("media_transport_changed")
             }
             "notice" -> {
                 val o = e.optJSONObject("notice") ?: return
@@ -810,6 +838,7 @@ class RemoteSession(
     fun close() {
         if (closed) return
         closed = true
+        diagnostics.event("disconnect_requested")
         signal()
         val (h, s) = handle to sid
         sender.release()

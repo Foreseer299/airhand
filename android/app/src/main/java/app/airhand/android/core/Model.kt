@@ -184,6 +184,8 @@ data class Stats(
     val transport: MediaTransport?,
     val jitterMs: Float?,
     val stallPct: Float,
+    val peerIp: String? = null,
+    val localIp: String? = null,
 )
 
 /** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */

@@ -1,6 +1,9 @@
 package app.airhand.android.controller
 
 import android.content.Context
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
@@ -8,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import app.airhand.android.core.MediaTransport
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
@@ -31,11 +35,67 @@ import kotlin.concurrent.thread
  * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
  */
-class ControllerClient(context: Context, private val settings: SettingsStore) {
+class ControllerClient(private val context: Context, private val settings: SettingsStore) {
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val lock = Any()
 
     internal data class Connection(val handle: Long, val usb: UsbRelay.Peer?)
+    @Volatile internal var usbConnected: Boolean? = null
+        private set
+    @Volatile internal var usbStatus: Pair<String, String?>? = null
+        private set
+    private var usbConfigured = false
+    private var usbNetworkFunction = false
+    private var usbRestoreAttempted = false
+    private val _usbEvents = MutableSharedFlow<Pair<String, String?>>(extraBufferCapacity = 16)
+    internal val usbEvents = _usbEvents.asSharedFlow()
+
+    init {
+        ContextCompat.registerReceiver(context, object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val connected = intent.getBooleanExtra("connected", false)
+                val configured = intent.getBooleanExtra("configured", false)
+                val networkFunction = intent.getBooleanExtra("rndis", false) || intent.getBooleanExtra("ncm", false)
+                if (connected == usbConnected && configured == usbConfigured && networkFunction == usbNetworkFunction) return
+                usbConnected = connected
+                usbConfigured = configured
+                usbNetworkFunction = networkFunction
+                _usbEvents.tryEmit("usb_state_changed" to "connected=$connected configured=$configured tetherFunction=$networkFunction")
+                if (usbConnected == false) usbRestoreAttempted = false
+                updateUsbTetherSetting()
+            }
+        }, IntentFilter("android.hardware.usb.action.USB_STATE"), ContextCompat.RECEIVER_EXPORTED)
+    }
+
+    internal fun updateUsbTetherSetting() {
+        if (!settings.value.restoreUsbTether || Build.DEVICE != "TB522FU" ||
+            usbConnected != true || !usbConfigured || usbNetworkFunction || usbRestoreAttempted) return
+        usbRestoreAttempted = true
+        thread(name = "airhand-usb-tether", isDaemon = true) {
+            try {
+                val command = context.assets.open("usb-tether-restore.sh").bufferedReader().use { it.readText() }
+                val process = ProcessBuilder("/system/bin/su", "-c", command).redirectErrorStream(true).start()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    val detail = process.inputStream.bufferedReader().use { it.readText().trim() }
+                    Log.i(TAG, "USB tether restore exit=${process.exitValue()}: $detail")
+                    _usbEvents.tryEmit("usb_tether_restore" to "exit=${process.exitValue()} $detail")
+                } else {
+                    process.destroy()
+                    Log.w(TAG, "USB tether restore timed out")
+                    _usbEvents.tryEmit("usb_tether_restore" to "timeout")
+                }
+            } catch (e: IOException) {
+                Log.w(TAG, "USB tether restore requires root", e)
+                _usbEvents.tryEmit("usb_tether_restore" to e.message)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION") // An active VPN can exclude the app from the default VPN network.
+    internal fun hasVpn(): Boolean = connectivity.allNetworks.any { network ->
+        connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    } || NetworkInterface.getByName("tun0") != null
 
     @Volatile
     private var active = Connection(0L, null)
@@ -124,6 +184,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
         worker = null
         replaceHandle(Connection(0L, null))
         _route.value = null
+        usbStatus = null
         _server.value = ServerState.Connecting
     }
 
@@ -193,6 +254,9 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
                             }
                         }
                     }
+                    usbStatus = links.firstOrNull()?.let { link ->
+                        link.name to (currentUsb ?: peers.firstOrNull { it.link == link })?.address?.substringBeforeLast(':')
+                    }
                 }
 
                 probe?.let { candidate ->
@@ -206,6 +270,7 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
                             if (!switchTo(owner, candidate.handle, candidate.peer)) return
                             currentUsb = candidate.peer
                             lastUsb = candidate.peer
+                            usbStatus = candidate.peer.link.name to candidate.peer.address.substringBeforeLast(':')
                             null
                         }
                         now >= candidate.deadline -> "handshake timed out"
@@ -289,7 +354,8 @@ class ControllerClient(context: Context, private val settings: SettingsStore) {
             val peer = InetAddress.getByName(peerIp)
             val local = when {
                 localIp != null -> InetAddress.getByName(localIp)
-                connection.usb != null -> connection.usb.source.ip
+                connection.usb != null && peer is java.net.Inet4Address && connection.usb.source.contains(peer) ->
+                    connection.usb.source.ip
                 else -> DatagramSocket().use { socket ->
                     socket.connect(peer, 4433)
                     socket.localAddress

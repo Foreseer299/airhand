@@ -12,6 +12,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.airhand.android.controller.ControllerClient
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.RootVpn
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Updater
@@ -25,6 +26,7 @@ import app.airhand.android.host.HostService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.concurrent.thread
 
 class AirhandApp : Application() {
     lateinit var settings: SettingsStore
@@ -40,6 +42,8 @@ class AirhandApp : Application() {
     lateinit var games: GameStore
         private set
     lateinit var controller: ControllerClient
+        private set
+    internal lateinit var rootVpn: RootVpn
         private set
     lateinit var clipboard: Clipboard
         private set
@@ -65,6 +69,10 @@ class AirhandApp : Application() {
         pairing = PairingStore(this)
         games = GameStore(this)
         controller = ControllerClient(this, settings)
+        rootVpn = RootVpn(this)
+        thread(name = "airhand-vpn-recovery", isDaemon = true) {
+            rootVpn.recover { event, detail -> android.util.Log.i("airhand", "$event: $detail") }
+        }
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
 
@@ -103,6 +111,9 @@ class AirhandApp : Application() {
         val old = settings.value
         settings.update(f)
         val now = settings.value
+        if (old.videoAtTop != now.videoAtTop) _session.value?.diagnostics?.event("video_position_changed")
+        if (old.statsAtBottom != now.statsAtBottom) _session.value?.diagnostics?.event("hud_position_changed")
+        if (old.restoreUsbTether != now.restoreUsbTether) controller.updateUsbTetherSetting()
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
